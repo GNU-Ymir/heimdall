@@ -329,13 +329,13 @@ pub class HttpServer {
             if event_count > 0 {
                 if let Ok(dmut l) = alias self._listener && l.getHandle() == event.data.fd {
                     {
-                        let dmut stream = l:.accept();
+                        let dmut stream = l:.acceptBlocking();
                         self:.submitJob(alias stream);
                     } catch {
                         err => { __LOG__.warn("failed to accept a connection: ", err); }
                     }
                 } else if let Ok(dmut i) = alias self._triggerI && i.getHandle() == event.data.fd {
-                    if let Ok(1) = i:.read!u8()? {
+                    if let Ok(1) = i:.readBlocking!u8()? {
                         self._isRunning = false;
                         break;
                     }
@@ -488,7 +488,7 @@ pub class HttpServer {
      * */
     fn triggerExit(mut self) {
         if let Ok(dmut o) = alias self._triggerO {
-            o:.write(1u8)?;
+            o:.writeBlocking(1u8)?;
         }
     }
 

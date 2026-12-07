@@ -329,7 +329,7 @@ pub record HttpRequest {
         let mut i = 0us, mut one = 0;
         loop {
             let c = {
-                sock:.receive!{c8} ()
+                sock:.receiveBlocking!{c8} ()
             } catch {
                 _ => throw copy errors::HttpError(400);
             };
@@ -385,7 +385,7 @@ pub record HttpRequest {
 
         {
             let dmut buffer = copy ['\u{0}' ; len];
-            sock:.receiveRaw(alias buffer);
+            sock:.receiveRawBlocking(alias buffer);
 
             return buffer;
         } catch {

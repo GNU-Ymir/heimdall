@@ -373,7 +373,7 @@ pub class ActorSystem {
             if event_count > 0 {
                 if let Ok(dmut l) = alias self._listener && l.getHandle() == event.data.fd {
                     ({
-                        let dmut stream = l:.accept();
+                        let dmut stream = l:.acceptBlocking();
                         self:.receiveMessage(alias stream);
                         if (stream.isOpen()) {
                             self:.addPoll(alias stream);
@@ -381,7 +381,7 @@ pub class ActorSystem {
                         } else stream:.dispose();
                     })?; // catch
                 } else if let Ok(dmut i) = alias self._triggerI && i.getHandle() == event.data.fd {
-                    let code = i:.read!{u8} ()?;
+                    let code = i:.readBlocking!{u8} ()?;
                     if let Ok(Protocol::SYSTEM_KILL_ALL) = code {
                         self._isRunning = false;
                         break;
@@ -445,14 +445,14 @@ pub class ActorSystem {
         let n = Instant::now();
 
         {
-            let size = stream:.receive!{u32} ();
+            let size = stream:.receiveBlocking!{u32} ();
             if (size > std::unit::MemorySize::MB(1)) {
                 stream:.dispose();
                 return ;
             }
 
             buffer = copy [0u8 ; size];
-            stream:.receiveRaw(alias buffer);
+            stream:.receiveRawBlocking(alias buffer);
         } catch {
             _ => {
                 stream:.dispose();
@@ -676,7 +676,7 @@ pub class ActorSystem {
      * */
     fn triggerExit(mut self) {
         if let Ok(dmut o) = alias self._triggerO {
-            o:.write!{u8} (Protocol::SYSTEM_KILL_ALL)?;
+            o:.writeBlocking!{u8} (Protocol::SYSTEM_KILL_ALL)?;
         }
     }
 
@@ -976,8 +976,8 @@ pub class ActorSystem {
             let dmut co = self:.connect(ref remotes, addr);
             if let Ok(dmut str) = alias co {
                 {
-                    str:.send!{u32} (cast!u32(buffer.len));
-                    str:.sendRaw(buffer);
+                    str:.sendBlocking!{u32} (cast!u32(buffer.len));
+                    str:.sendRawBlocking(buffer);
 
                     if !str.isOpen() {
                         self:.release(ref remotes, addr, alias str);
