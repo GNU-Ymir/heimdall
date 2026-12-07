@@ -108,12 +108,12 @@ pub record HttpResponse {
         throws TcpError
     {
         match self.header.version {
-            header::HttpVersion::V0_9 => { sock:.sendRaw("HTTP/0.9 "); }
-            header::HttpVersion::V1_0 => { sock:.sendRaw("HTTP/1.0 "); }
-            header::HttpVersion::V1_1 => { sock:.sendRaw("HTTP/1.1 "); }
-            header::HttpVersion::V2_0 => { sock:.sendRaw("HTTP/2 "); }
-            header::HttpVersion::V3_0 => { sock:.sendRaw("HTTP/3 "); }
-            _ => { sock:.sendRaw("HTTP/1.1 "); }
+            header::HttpVersion::V0_9 => { sock:.sendRawBlocking("HTTP/0.9 "); }
+            header::HttpVersion::V1_0 => { sock:.sendRawBlocking("HTTP/1.0 "); }
+            header::HttpVersion::V1_1 => { sock:.sendRawBlocking("HTTP/1.1 "); }
+            header::HttpVersion::V2_0 => { sock:.sendRawBlocking("HTTP/2 "); }
+            header::HttpVersion::V3_0 => { sock:.sendRawBlocking("HTTP/3 "); }
+            _ => { sock:.sendRawBlocking("HTTP/1.1 "); }
         }
 
         let mut reason = "";
@@ -121,36 +121,36 @@ pub record HttpResponse {
             if c._0 == self.code { reason = c._1; break; }
         }
 
-        sock:.sendRaw(std::conv::to!{[c8]} (self.code));
-        sock:.sendRaw(" ");
-        sock:.sendRaw(reason);
-        sock:.sendRaw("\r\n");
+        sock:.sendRawBlocking(std::conv::to!{[c8]} (self.code));
+        sock:.sendRawBlocking(" ");
+        sock:.sendRawBlocking(reason);
+        sock:.sendRawBlocking("\r\n");
 
         if self.header.contentType != "" {
-            sock:.sendRaw("Content-Type: ");
-            sock:.sendRaw(self.header.contentType);
-            sock:.sendRaw("\r\n");
+            sock:.sendRawBlocking("Content-Type: ");
+            sock:.sendRawBlocking(self.header.contentType);
+            sock:.sendRawBlocking("\r\n");
         }
 
-        sock:.sendRaw("Content-Length: ");
-        sock:.sendRaw(std::conv::to!{[c8]} (self.body.len));
-        sock:.sendRaw("\r\n");
+        sock:.sendRawBlocking("Content-Length: ");
+        sock:.sendRawBlocking(std::conv::to!{[c8]} (self.body.len));
+        sock:.sendRawBlocking("\r\n");
 
         for key, value in self.header.unmanaged {
-            sock:.sendRaw(key);
-            sock:.sendRaw(": ");
-            sock:.sendRaw(value);
-            sock:.sendRaw("\r\n");
+            sock:.sendRawBlocking(key);
+            sock:.sendRawBlocking(": ");
+            sock:.sendRawBlocking(value);
+            sock:.sendRawBlocking("\r\n");
         }
 
         // The worker thread always disposes the socket right after this response is sent
         // (see HttpServer::workerJobThread), so keep-alive is not actually supported yet;
         // advertising anything else makes clients (esp. Firefox) try to reuse a dead
         // connection and eat a stall+reconnect on every following request.
-        sock:.sendRaw("Connection: close\r\n");
-        sock:.sendRaw("\r\n");
+        sock:.sendRawBlocking("Connection: close\r\n");
+        sock:.sendRawBlocking("\r\n");
 
-        sock:.sendRaw(self.body);
+        sock:.sendRawBlocking(self.body);
     }
 
 }
