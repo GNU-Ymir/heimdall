@@ -165,7 +165,7 @@ __test closedConnectionIsNoWarning {
         // answered, the first was handled
         let dmut server = startOnLoopback(nbThreads-> 1u32);
         {
-            let dmut client = TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), server.port));
+            let dmut client = copy TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), server.port));
             client:.dispose();
         } catch {
             _ => {}

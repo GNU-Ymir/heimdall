@@ -46,7 +46,7 @@ pub fn parse(raw: [c8])-> HttpRequest
     throws HttpError, TcpError
 {
     let dmut listener = listen();
-    let dmut client = TcpStream::connect(listener.addr);
+    let dmut client = copy TcpStream::connect(listener.addr);
     let dmut accepted = acceptOnce(alias listener);
 
     client:.sendRawBlocking(raw);
@@ -88,7 +88,7 @@ pub fn sent(resp: HttpResponse)-> [c8]
     throws TcpError
 {
     let dmut listener = listen();
-    let dmut client = TcpStream::connect(listener.addr);
+    let dmut client = copy TcpStream::connect(listener.addr);
     let dmut accepted = acceptOnce(alias listener);
 
     {
@@ -124,7 +124,7 @@ pub fn sent(resp: HttpResponse)-> [c8]
 pub fn exchange(port: u16, raw: [c8])-> [c8] {
     let dmut response = copy StringStream();
     {
-        let dmut client = TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), port));
+        let dmut client = copy TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), port));
         client:.setRecvTimeout(seconds(5u64));
         client:.sendRawBlocking(raw);
 
