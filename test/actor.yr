@@ -3,6 +3,7 @@ in actor;
 
 use std::config::_;
 use std::io;
+use std::net;
 use std::time::_;
 
 use heimdall::actor;
@@ -110,4 +111,48 @@ __test requestTimeout { // a request nobody answers expires, and says which requ
 
     sys:.kill();
     sys:.join();
+}
+
+/**
+ * Answers every request with the content it was given
+ * */
+class MirrorActor over ActorBase {
+    pub self () {}
+
+    pub over onRequest(mut self, msg: &Config)-> &Config {
+        msg
+    }
+}
+
+__test remoteRequest { // a request to another actor system is serialized there and back, every kind of value with it
+    let loopback = SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16);
+    let dmut server = copy ActorSystem(loopback, nbThreads-> 2u32);
+    server:.add("mirror", copy MirrorActor());
+    server:.start();
+
+    let dmut client = copy ActorSystem(loopback, nbThreads-> 2u32);
+    client:.start();
+
+    let dmut content = copy Dict();
+    content["int"] = copy Int(42);
+    content["str"] = copy Str("text");
+    content["bool"] = copy Bool(true);
+    content["none"] = copy None();
+
+    let dmut rf = client:.remote("mirror", SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), server.port));
+    let dmut fut = rf:.request(content);
+    let answer = fut:.value();
+
+    assert(answer["int"].to!{i64} () == 42, "a");
+    assert(answer["str"].to!{[c8]} () == "text", "b");
+    assert(answer["bool"].to!{bool} (), "c");
+    match answer["none"] {
+        _: &None => {}
+        _ => assert(false, "d");
+    }
+
+    client:.kill();
+    client:.join();
+    server:.kill();
+    server:.join();
 }
