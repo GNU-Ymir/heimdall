@@ -26,7 +26,8 @@ enum Types: u8
 | INT   = 3
 | FLOAT = 4
 | BOOL  = 5
-| STR   = 6;
+| STR   = 6
+| NONE  = 7;
 
 /**
  * Record used to serialize and deserialize messages from an actorsystem to another one
@@ -87,6 +88,7 @@ pub record ActorMessage {
             f: &Float => self.dumpFloat(ref buffer, f);
             s: &Str => self.dumpStr(ref buffer, s);
             b: &Bool => self.dumpBool(ref buffer, b);
+            _ => utils::write!{u8} (ref buffer, Types::NONE);
         }
     }
 
@@ -125,7 +127,7 @@ pub record ActorMessage {
     }
 
     fn dumpBool(self, ref dmut buffer: [u8], b: &Bool) {
-        utils::write!{u8} (ref buffer, Types::STR);
+        utils::write!{u8} (ref buffer, Types::BOOL);
         utils::write!{u8} (ref buffer, if (b.value) { 1u8 } else { 0u8 });
     }
 
@@ -176,6 +178,7 @@ fn parse(ref mut buffer: [u8])-> &Config
         Types::FLOAT => return parseFloat(ref buffer);
         Types::BOOL => return parseBool(ref buffer);
         Types::STR => return parseStr(ref buffer);
+        Types::NONE => return copy None();
         _ => {
             throw copy CastFailure(typeof(buffer)::typeinfo, Config::typeinfo);
         }
