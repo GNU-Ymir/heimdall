@@ -94,7 +94,7 @@ rename inside midgard's `_yrt_*` ABI therefore breaks heimdall too, and has to b
 
 ## Build / run / test
 
-The build system is `gyllir`, with `gyc` on `PATH` (`compiler` in `gyllir.toml`).
+The build system is `gyllir`, which downloads the brokkr `[compiler]` in `gyllir.toml` pins.
 
 - Build: `gyllir build`. Dependencies (midgard included, through `[std]`) are resolved into
   `.deps/`, intermediate objects into `.target/`.
@@ -103,24 +103,24 @@ The build system is `gyllir`, with `gyc` on `PATH` (`compiler` in `gyllir.toml`)
   `-j N`, `-s`, `-cov`, `-l`. Tests run concurrently in one process under `-j`, so a test creating
   threads must release them (`ActorSystem::join`, `TaskPool::dispose`), and a test opening a
   socket must not depend on a fixed port another test may hold.
-- Keep gyc's unused-import warning `E3038` at zero; it only credits a `use` when a symbol is
+- Keep the compiler's unused-import warning `E3038` at zero; it only credits a `use` when a symbol is
   reached through the shortened path.
-- Doc examples: `dev/check-examples.sh` (`-j N`, `-f SUBSTR`, `-k`, `-v`, `GYC=…`) extracts every
-  fenced block of the `/** */` comments of `src/` (`dev/extract-examples.awk`, as midgard's) and
-  compiles it with `gyc -fsyntax-only -funittest -I src/heimdall.yr` — `-I` takes a package's
-  root file, not a directory. The extractor ends a doc comment at the first `*/`, so a nested
-  `/** */` inside an example hides it from the check: comment examples with `//`. A ```` ```text ````
-  fence opts a block out.
+- Doc examples: `dev/check-examples.sh` (`-j N`, `-f SUBSTR`, `-k`, `-v`, `BROKKR=…`) extracts
+  every fenced block of the `/** */` comments of `src/` (`dev/extract-examples.awk`, as midgard's)
+  and checks it with `.deps/compiler/usr/bin/brokkr -funittest -fyil DIR -I src/heimdall.yr`
+  (`-fyil`: no code generated) — `-I` takes a package's root file, not a directory. The extractor
+  ends a doc comment at the first `*/`, so a nested `/** */` inside an example hides it from the
+  check: comment examples with `//`. A ```` ```text ```` fence opts a block out.
 
 ### Versions, CI and releases
 
 - `gyllir.toml`'s top-level `version` is heimdall's own release, and the git tag it is released
   under (bare `X.Y.Z`, read by `.github/scripts/heimdall-version.sh`). Consumers depend on it as a
   `git:` dependency filtered against those tags; a release has no asset.
-- `YMIR_VERSION` is the gyc/gyllir release it is *built with*, fetched as `.deb`s by the
-  `Dockerfile`. `YMIR_BOOTSTRAP_VERSION` must stay in step with `[compiler]` in `gyllir.toml`;
-  `[std]` is resolved by gyllir into `.deps/std` (passed to gyc as `-iprefix .deps/std/.iprefix`,
-  as `dev/check-examples.sh` does), over the midgard gyc bundles, and must be built with that gyc.
+- `YMIR_VERSION` is the gyllir release it is *built with* (a `.deb` the `Dockerfile` fetches) and
+  the major of the `libllvm` package the compiler needs. The compiler itself is the brokkr release
+  (bundling midgard) `[compiler]` in `gyllir.toml` pins, which gyllir downloads into
+  `~/.local/gyllir` and links as `.deps/compiler`, without installing what its `.deb` depends on.
 - `.github/workflows/ci.yml`: the Dockerfile's `build` stage (`gyllir test --dry`, failing on any
   compiler warning), then `./heimdall.test -sf -j $(nproc)` and `dev/check-examples.sh` in it.
 - `release.yml` (manual) builds the `test` stage, then tags `version` and publishes the notes;
