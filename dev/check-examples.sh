@@ -2,8 +2,8 @@
 # Compiles every code example found in heimdall's doc comments.
 #
 # Each fenced block of an `@example:` (or any other) doc comment is extracted into a standalone
-# .yr file by dev/extract-examples.awk and handed to `gyc -fsyntax-only`, so a signature change
-# that invalidates an example is caught instead of shipping to the exported documentation.
+# .yr file by dev/extract-examples.awk and checked by brokkr (`-fyil`, no code generated), so a
+# signature change that invalidates an example is caught instead of shipping to the documentation.
 #
 # A block whose fence carries an info string other than `ymir`/`yr` (e.g. ```text) is skipped:
 # that is the opt-out marker for blocks that are not meant to compile - pseudo code, fragments
@@ -20,11 +20,9 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 SRCDIR="$ROOT/src"
 OUTDIR="$ROOT/.examples"
-GYC=${GYC:-gyc}
-
-# The midgard `[std]` pins in gyllir.toml, once a gyllir build resolved it, over the one gyc bundles.
-IPREFIX=""
-[ -d "$ROOT/.deps/std/.iprefix" ] && IPREFIX="-iprefix '$ROOT/.deps/std/.iprefix'"
+# The brokkr `[compiler]` pins in gyllir.toml, once a gyllir build resolved it into .deps.
+BROKKR=${BROKKR:-$ROOT/.deps/compiler/usr/bin/brokkr}
+[ -x "$BROKKR" ] || BROKKR=brokkr
 
 JOBS=$( (nproc 2>/dev/null) || echo 4)
 FILTER=""
@@ -42,8 +40,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-command -v "$GYC" > /dev/null 2>&1 || {
-    echo "check-examples: '$GYC' not found in PATH" >&2
+command -v "$BROKKR" > /dev/null 2>&1 || {
+    echo "check-examples: '$BROKKR' not found, run 'gyllir build' first" >&2
     exit 2
 }
 
@@ -92,14 +90,14 @@ SKIPPED=$(grep -c '	skipped$' "$MANIFEST" || true)
 
 echo "check-examples: $CHECKED example(s) to compile, $SKIPPED skipped, -j $JOBS"
 
-# gyc treats an unused symbol as a fatal diagnostic (it reports it as a warning, then stops), so
+# brokkr treats an unused symbol as a fatal diagnostic (it reports it as a warning, then stops), so
 # an example that leaves a value unused does not compile for a reader either - no leniency here,
 # a failing exit status is a failing example. The exception is the module import the extractor
-# injects: an example made only of operator or UFCS calls resolves them without it, and gyc
+# injects: an example made only of operator or UFCS calls resolves them without it, and brokkr
 # credits a `use` only for a symbol reached through the shortened path - so on an unused symbol
 # (E3038) the injected line is dropped and the example compiled again before calling it broken.
 COMPILE="
-compile () { $GYC -fsyntax-only -funittest $IPREFIX -I'$SRCDIR/heimdall.yr' \"\$1\" > \"\$1.log\" 2>&1; }
+compile () { mkdir -p \"\$1.yil\" && '$BROKKR' -funittest -fyil \"\$1.yil\" -I'$SRCDIR/heimdall.yr' \"\$1\" > \"\$1.log\" 2>&1; }
 compile \"\$1\" && exit 0
 if grep -q 'E3038' \"\$1.log\"; then
     grep -v '$INJECTED' \"\$1\" > \"\$1.part\" && mv \"\$1.part\" \"\$1\"
