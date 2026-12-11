@@ -125,7 +125,7 @@ pub record ActorMessage {
     }
 
     fn dumpBool(self, ref dmut buffer: [u8], b: &Bool) {
-        utils::write!{u8} (ref buffer, Types::STR);
+        utils::write!{u8} (ref buffer, Types::BOOL);
         utils::write!{u8} (ref buffer, if (b.value) { 1u8 } else { 0u8 });
     }
 
