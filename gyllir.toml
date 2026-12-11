@@ -8,11 +8,7 @@ name = "heimdall"
 package-root = "heimdall"
 
 [compiler]
-version = "1.17.0"
-
-[std]
-version = "4.4.3"
-url = "https://github.com/GNU-Ymir/yruntime.git"
+version = "1.18.0"
 
 [dependencies]
 
