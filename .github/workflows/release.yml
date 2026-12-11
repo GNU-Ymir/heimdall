@@ -28,13 +28,11 @@ jobs:
         run: |
           set -euo pipefail
           . ./YMIR_VERSION
-          GCC_MAJOR_VERSION="$(echo "$GCC_VERSION" | cut -d. -f1)"
           {
             echo "tag_name=$(bash .github/scripts/heimdall-version.sh)"
-            echo "gyc_release_tag=${YMIR_BOOTSTRAP_VERSION}"
-            echo "gyc_asset=gyc-${GCC_MAJOR_VERSION}_${YMIR_BOOTSTRAP_VERSION}_amd64.deb"
-            echo "gyllir_release_tag=${GYLLIR_VERSION}"
-            echo "gyllir_asset=gyllir_${GYLLIR_VERSION}_amd64.deb"
+            echo "brokkr_version=$(sed -n '/^\[compiler\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' gyllir.toml)"
+            echo "gyllir_version=${GYLLIR_VERSION}"
+            echo "llvm_version=${LLVM_VERSION}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Ensure this version has not already been released
@@ -62,7 +60,7 @@ jobs:
           BASE="$(bash .github/scripts/changelog.sh --print-base)"
 
           {
-            echo "heimdall ${TAG} @ ${GITHUB_SHA}, built and tested with gyc ${{ steps.version.outputs.gyc_release_tag }}."
+            echo "heimdall ${TAG} @ ${GITHUB_SHA}, built and tested with brokkr ${{ steps.version.outputs.brokkr_version }}."
             echo
             if [ -n "$BASE" ]; then
               echo "## What's changed since ${BASE}"
@@ -90,10 +88,8 @@ jobs:
           target: test
           push: false
           build-args: |
-            GYC_RELEASE_TAG=${{ steps.version.outputs.gyc_release_tag }}
-            GYC_ASSET=${{ steps.version.outputs.gyc_asset }}
-            GYLLIR_RELEASE_TAG=${{ steps.version.outputs.gyllir_release_tag }}
-            GYLLIR_ASSET=${{ steps.version.outputs.gyllir_asset }}
+            GYLLIR_VERSION=${{ steps.version.outputs.gyllir_version }}
+            LLVM_VERSION=${{ steps.version.outputs.llvm_version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
