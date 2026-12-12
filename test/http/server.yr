@@ -7,6 +7,7 @@ use std::io;
 use std::net;
 use std::net::tcp;
 use std::stream;
+use std::time;
 
 use heimdall::http;
 
@@ -41,11 +42,12 @@ fn onRefused(_: HttpRequest, err: &HttpError)-> HttpResponse {
     HttpResponse(err.code, body-> "refused")
 }
 
-fn onSecret(rqt: HttpRequest)-> HttpResponse
-    throws HttpError
-{
-    if rqt.header.userAgent == "" { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "who are you?"); }
-    HttpResponse(HttpResponseCode::OK, body-> "secret")
+fn onSecret(rqt: HttpRequest)-> HttpAnswer {
+    if rqt.header.userAgent == "" {
+        return refuse(HttpResponseCode::FORBIDDEN, msg-> "who are you?");
+    }
+
+    (HttpResponse(HttpResponseCode::OK, body-> "secret"))?
 }
 
 /**
@@ -329,7 +331,7 @@ __test errorHandlers {
 }
 
 fn secretRoutes(dmut server: &HttpServer) {
-    server:.route(Path("/secret"), &?onSecret);
+    server:.route(Path("/secret"), &onSecret);
 }
 
 __test throwingRuntimeRoute {
@@ -443,6 +445,156 @@ __test releasesItsPort { // a stopped server closes its listener, another one ca
 
         second:.kill();
         second:.join();
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+async onAsyncHello(_: HttpRequest)-> HttpResponse {
+    await;
+    HttpResponse(HttpResponseCode::OK, body-> "async hello")
+}
+
+async onAsyncSecret(rqt: HttpRequest)-> HttpAnswer {
+    if rqt.header.userAgent == "" {
+        return refuse(HttpResponseCode::FORBIDDEN, msg-> "who are you?");
+    }
+
+    (HttpResponse(HttpResponseCode::OK, body-> "async secret"))?
+}
+
+async onAsyncTeapot(_: HttpRequest)-> HttpAnswer {
+    refuse(HttpResponseCode::I_M_A_TEAPOT)
+}
+
+fn asyncRoutes(dmut server: &HttpServer) {
+    server:.route(Path("/hello"), &onAsyncHello);
+    server:.route(Path("/secret"), &onAsyncSecret);
+    server:.route(Path("/teapot"), &onAsyncTeapot);
+}
+
+__test asyncRuntimeRoutes {
+    {
+        assert(roundTrip("GET /hello HTTP/1.1\r\n\r\n", routes-> &asyncRoutes).endsWith("\r\n\r\nasync hello"), "a");
+
+        let refused = roundTrip("GET /secret HTTP/1.0\r\n\r\n", routes-> &asyncRoutes);
+        assert(refused.startsWith("HTTP/1.0 403 Forbidden\r\n"), "b");
+        assert(refused.endsWith("\r\n\r\nwho are you?"), "c");
+
+        let allowed = roundTrip("GET /secret HTTP/1.1\r\nUser-Agent: curl\r\n\r\n", routes-> &asyncRoutes);
+        assert(allowed.endsWith("\r\n\r\nasync secret"), "d");
+
+        let teapot = roundTrip("GET /teapot HTTP/1.1\r\n\r\n", routes-> &asyncRoutes);
+        assert(teapot.startsWith("HTTP/1.1 418 "), "e");
+        assert(contains(teapot, "Content-Length: 0\r\n"), "f");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+// the order the routes of parkedRoutes answered in, one line per answer
+lazy dmut __ANSWERED__: &StringStream = copy StringStream();
+
+async onSlow(_: HttpRequest)-> HttpResponse {
+    await delay(millis(300u64));
+    atomic __ANSWERED__ { __ANSWERED__:.write("slow\n"); }
+    HttpResponse(HttpResponseCode::OK, body-> "slow")
+}
+
+async onFast(_: HttpRequest)-> HttpResponse {
+    atomic __ANSWERED__ { __ANSWERED__:.write("fast\n"); }
+    HttpResponse(HttpResponseCode::OK, body-> "fast")
+}
+
+fn parkedRoutes(dmut server: &HttpServer) {
+    server:.route(Path("/slow"), &onSlow);
+    server:.route(Path("/fast"), &onFast);
+}
+
+fn askSlow(port: u16)-> [c8] {
+    exchange(port, "GET /slow HTTP/1.1\r\n\r\n")
+}
+
+__test aParkedRouteFreesItsWorker {
+    // a single worker answers the second request while the async of the first one awaits
+    {
+        let dmut server = startOnLoopback(routes-> &parkedRoutes, nbThreads-> 1u32);
+        let slow = spawn askSlow(server.port);
+        sleep(millis(50u64));
+
+        let fast = exchange(server.port, "GET /fast HTTP/1.1\r\n\r\n");
+        let slowResponse = slow.value;
+        server:.kill();
+        server:.join();
+
+        let seen = atomic __ANSWERED__ { __ANSWERED__[] };
+        assert(fast.endsWith("\r\n\r\nfast"), "a");
+        assert(slowResponse.endsWith("\r\n\r\nslow"), "b");
+        assert(seen == "fast\nslow\n", seen);
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+// the server whose routes joinRoutes sets, shared with its route
+lazy dmut __JOINED__: [u32 => &HttpServer] = copy [];
+
+async onJoin(_: HttpRequest)-> HttpResponse {
+    if let Ok(dmut g) = alias __JOINED__[0u32] {
+        g:.join(); // returns at once, a route being answered by a worker of the server
+    }
+
+    HttpResponse(HttpResponseCode::OK, body-> "joined")
+}
+
+fn joinRoutes(dmut server: &HttpServer) {
+    server:.route(Path("/join"), &onJoin);
+    __JOINED__[0u32] = alias server;
+}
+
+__test joinInsideARouteReturns {
+    {
+        let dmut server = startOnLoopback(routes-> &joinRoutes, nbThreads-> 1u32);
+        let response = exchange(server.port, "GET /join HTTP/1.1\r\n\r\n");
+        server:.kill();
+        server:.join();
+
+        assert(response.endsWith("\r\n\r\njoined"), response);
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+async onChallenge(_: HttpRequest)-> HttpAnswer {
+    refuse(HttpResponseCode::UNAUTHORIZED).withHeader("WWW-Authenticate", "Basic").withHeader("X-Realm", "heimdall")
+}
+
+fn onUnauthorized(_: HttpRequest, _: &HttpError)-> HttpResponse {
+    HttpResponse(HttpResponseCode::UNAUTHORIZED, body-> "log in first").withHeader("X-Realm", "handler")
+}
+
+fn challengeRoutes(dmut server: &HttpServer) {
+    server:.route(Path("/challenge"), &onChallenge);
+}
+
+fn handledChallengeRoutes(dmut server: &HttpServer) {
+    challengeRoutes(alias server);
+    server:.setErrorHandler(HttpResponseCode::UNAUTHORIZED, &onUnauthorized);
+}
+
+__test refusalsCarryHeaders {
+    {
+        let refused = roundTrip("GET /challenge HTTP/1.1\r\n\r\n", routes-> &challengeRoutes);
+        assert(refused.startsWith("HTTP/1.1 401 Unauthorized\r\n"), "a");
+        assert(contains(refused, "WWW-Authenticate: Basic\r\n"), "b");
+        assert(contains(refused, "X-Realm: heimdall\r\n"), "c");
+
+        // an error handler keeps the headers of the error it does not set itself
+        let handled = roundTrip("GET /challenge HTTP/1.1\r\n\r\n", routes-> &handledChallengeRoutes);
+        assert(contains(handled, "WWW-Authenticate: Basic\r\n"), "d");
+        assert(contains(handled, "X-Realm: handler\r\n"), "e");
+        assert(!contains(handled, "X-Realm: heimdall\r\n"), "f");
+        assert(handled.endsWith("\r\n\r\nlog in first"), "g");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }

@@ -80,7 +80,11 @@ The layout of the other non-midgard Ymir projects (`../bootstrap`, `../ymir-lsp`
   `HttpResponseCode` enum and its reason phrases in `code`, `code::utils`),
   formerly `std::net::http`, its route table (`router`, `router::{route,segment,utils}`) and the
   `#[route]` tag binding a handler's parameters through `__pragma!parameter_infos`/`parameter_type`
-  (`routing`, `routing::utils`).
+  (`routing`, `routing::utils`). The server serves each connection as an async on midgard's
+  `TaskPool` (`std::concurrency`), reading and writing through the reactor, and route handlers are
+  asyncs, a plain function being wrapped into one. Neither throws, an async being unable to: both
+  return the `HttpError` refusing a request in an option, an `HttpAnswer` (`refuse`, or
+  `HttpError::refusal!{T}` for an option of something else than an `HttpResponse`).
 - `src/heimdall/actor*`: the actor system (`base`, `errors`, `reference`, `request`, `sys`,
   `sys::{message,utils}`), formerly `std::concurrency::actor`.
 - `test/__test__.yr`: the test root, mirroring `src/` (`test/http/…`, `test/actor/…`).
@@ -88,10 +92,13 @@ The layout of the other non-midgard Ymir projects (`../bootstrap`, `../ymir-lsp`
 There is no C code here: anything needing the runtime goes through midgard's public `std`/`core`/
 `etc` modules. A need for a new `_yrt_*` symbol is a midgard change (with its own `MID` item).
 
-`http/server.yr` and `actor/sys.yr` sit below `std` in two places, as midgard's own `std` modules
-do, since there is no wrapper above them: `etc::runtime::threads::{_yrt_get_nprocs,
-_yrt_thread_self_id}` and the raw C bindings `etc::c::{files, poll}` (`pipe`, `close`, epoll). A
-rename inside midgard's `_yrt_*` ABI therefore breaks heimdall too, and has to be followed here.
+`http/server.yr`, `http/request.yr` and `actor/sys.yr` sit below `std`, as midgard's own `std`
+modules do, since there is no wrapper above them: the server and the actors use
+`etc::runtime::threads::{_yrt_get_nprocs, _yrt_thread_self_id}`, `actor/sys.yr` the raw C
+bindings `etc::c::{files, poll}` (`pipe`, `close`, epoll), and `http/request.yr` reads the head of
+a request through `etc::c::socket::recv` and `etc::runtime::errno`, `TcpStream` having no read of
+what has arrived. A rename inside midgard's `_yrt_*` ABI therefore breaks heimdall too, and has to
+be followed here.
 
 ## Build / run / test
 
