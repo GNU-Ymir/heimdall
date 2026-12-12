@@ -159,12 +159,12 @@ pub record HttpRequest {
                 header::HttpRequestKindNames::PATCH => { self._kind = header::HttpRequestKind::PATCH; }
                 header::HttpRequestKindNames::DELETE => { self._kind = header::HttpRequestKind::DELETE; }
                 _ => {
-                    throw copy errors::HttpError(400);
+                    throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                 }
             }
             current = current[pos + 1 .. $];
         } else {
-            throw copy errors::HttpError(400);
+            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
         }
 
         // Parse the url and parameters
@@ -177,7 +177,7 @@ pub record HttpRequest {
             self:.parseParams(params);
             current = current[pos + 1 .. $];
         } else {
-            throw copy errors::HttpError(400);
+            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
         }
 
         // Parse http version
@@ -238,7 +238,7 @@ pub record HttpRequest {
         throws errors::HttpError
     {
         if let Ok(pos) = find(line, '/') {
-            if line[0 .. pos] != "HTTP" throw copy errors::HttpError(400);
+            if line[0 .. pos] != "HTTP" throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             match line[pos + 1 .. $] {
                 "0.9" => { self._header.version = header::HttpVersion::V0_9; }
                 "1.0" => { self._header.version = header::HttpVersion::V1_0; }
@@ -248,7 +248,7 @@ pub record HttpRequest {
                 _ => { self._header.version = header::HttpVersion::UNSPECIFIED; }
             }
         } else {
-            throw copy errors::HttpError(400);
+            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
         }
     }
 
@@ -270,7 +270,6 @@ pub record HttpRequest {
     {
         if let Ok(pos) = find(line, ':') {
             let headL = copy [toLower(i) for i in line[0 .. pos]];
-
             match headL {
                 header::HttpHeaderBasics::ACCEPT => { self._header.accept = self.trim(line[pos + 1 .. $]); }
                 header::HttpHeaderBasics::ACCEPT_CHARSET => { self._header.acceptCharset = self.trim(line[pos + 1 .. $]); }
@@ -280,7 +279,7 @@ pub record HttpRequest {
                     {
                         self._header.contentLength = std::conv::to!{u32} (self.trim(line[pos + 1 .. $]));
                     } catch {
-                        _ => { throw copy errors::HttpError(400); }
+                        _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
                     }
                 }
                 header::HttpHeaderBasics::CONTENT_TYPE => { self._header.contentType = self.trim(line[pos + 1 .. $]); }
@@ -288,14 +287,15 @@ pub record HttpRequest {
                     {
                         let hst = self.trim(line[pos + 1 .. $]);
                         if let Ok(port) = find(hst, ':') {
-                            self._header.host = SockAddr(std::net::to!{&IpAddr} (hst[0 .. port]),
-                                                         std::conv::to!{u16} (hst[port + 1 .. $]));
+                            let name = hst[0 .. port];
+                            let ip = if name == "localhost" { Ipv4::LOCALHOST } else { std::net::to!{&IpAddr} (name) };
+                            self._header.host = SockAddr(ip, std::conv::to!{u16} (hst[port + 1 .. $]));
                         } else {
                             self._header.host = SockAddr(Ipv4::UNSPECIFIED, 0);
                         }
                     } catch {
                         _ => {
-                            throw copy errors::HttpError(400);
+                            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                         }
                     }
                 }
@@ -331,7 +331,7 @@ pub record HttpRequest {
             let c = {
                 sock:.receiveBlocking!{c8} ()
             } catch {
-                _ => throw copy errors::HttpError(400);
+                _ => throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             };
 
             if c == '\n' && one != 0 { break; }
@@ -347,7 +347,7 @@ pub record HttpRequest {
             }
 
             if i > std::unit::MemorySize::KB(2) {
-                throw copy errors::HttpError(400);
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             }
         }
 
@@ -380,7 +380,7 @@ pub record HttpRequest {
         throws errors::HttpError
     {
         if len > HttpRequestBodyLimit {
-            throw copy errors::HttpError(413);
+            throw errors::HttpError::common(HttpResponseCode::REQUEST_ENTITY_TOO_LARGE);
         }
 
         {
@@ -390,7 +390,7 @@ pub record HttpRequest {
             return buffer;
         } catch {
             _ => {
-                throw copy errors::HttpError(400);
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             }
         }
     }

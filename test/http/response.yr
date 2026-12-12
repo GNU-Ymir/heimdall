@@ -11,7 +11,7 @@ use loopback;
 
 __test fullResponse {
     {
-        let response = sent(HttpResponse(200u32, body-> "hello"));
+        let response = sent(HttpResponse(HttpResponseCode::OK, body-> "hello"));
         assert(response == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", "a");
     } catch {
         err => { println(err); assert(false, "threw"); }
@@ -20,7 +20,7 @@ __test fullResponse {
 
 __test emptyBody {
     {
-        let response = sent(HttpResponse(204u32));
+        let response = sent(HttpResponse(HttpResponseCode::NO_CONTENT));
         assert(response == "HTTP/1.1 204 No Content\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "a");
     } catch {
         err => { println(err); assert(false, "threw"); }
@@ -29,10 +29,10 @@ __test emptyBody {
 
 __test contentType {
     {
-        let json = sent(HttpResponse(200u32, body-> "{}", contentType-> "application/json"));
+        let json = sent(HttpResponse(HttpResponseCode::OK, body-> "{}", contentType-> "application/json"));
         assert(contains(json, "\r\nContent-Type: application/json\r\n"), "a");
 
-        let untyped = sent(HttpResponse(200u32, body-> "raw", contentType-> ""));
+        let untyped = sent(HttpResponse(HttpResponseCode::OK, body-> "raw", contentType-> ""));
         assert(!contains(untyped, "Content-Type"), "b");
         assert(untyped == "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw", "c");
     } catch {
@@ -42,7 +42,7 @@ __test contentType {
 
 __test contentLengthFollowsTheBody { // the body sent is the one of the response, whatever the header says
     {
-        let mut resp = HttpResponse(200u32, body-> "first");
+        let mut resp = HttpResponse(HttpResponseCode::OK, body-> "first");
         resp.body = "replaced body";
 
         let response = sent(resp);
@@ -56,7 +56,7 @@ __test contentLengthFollowsTheBody { // the body sent is the one of the response
 __test largeBody {
     {
         let body = copy ['x' ; 50000us];
-        let response = sent(HttpResponse(200u32, body-> body));
+        let response = sent(HttpResponse(HttpResponseCode::OK, body-> body));
         assert(contains(response, "\r\nContent-Length: 50000\r\n"), "a");
         assert(response.endsWith("\r\n\r\n" ~ body), "b");
     } catch {
@@ -66,7 +66,7 @@ __test largeBody {
 
 __test versions {
     {
-        let mut resp = HttpResponse(200u32);
+        let mut resp = HttpResponse(HttpResponseCode::OK);
 
         resp.header.version = HttpVersion::V0_9;
         assert(sent(resp).startsWith("HTTP/0.9 200 OK\r\n"), "a");
@@ -93,18 +93,12 @@ __test versions {
 __test everyCodeHasItsReason {
     {
         for c in HttpResponseCode::__members__ {
-            let line = "HTTP/1.1 " ~ (c._0).to!{[c8]} () ~ " " ~ c._1 ~ "\r\n";
-            assert(sent(HttpResponse(c._0)).startsWith(line), line);
+            let value: u16 = c;
+            let line = "HTTP/1.1 " ~ value.to!{[c8]} () ~ " ";
+            let response = sent(HttpResponse(c));
+            assert(response.startsWith(line), line);
+            assert(response[line.len] != '\r', line ~ "has no reason");
         }
-    } catch {
-        err => { println(err); assert(false, "threw"); }
-    }
-}
-
-__test unknownCode { // a code with no reason phrase still has its status line
-    {
-        let response = sent(HttpResponse(299u32));
-        assert(response.startsWith("HTTP/1.1 299 \r\nContent-Type: text/plain\r\n"), "a");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }

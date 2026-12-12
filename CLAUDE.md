@@ -76,7 +76,8 @@ The layout of the other non-midgard Ymir projects (`../bootstrap`, `../ymir-lsp`
 - `gyllir.toml`: `type = "library"`, `package-root = "heimdall"`, `[std]` pinned to the midgard
   release, `[registry]` this repository.
 - `src/heimdall.yr`: the package root, declaring `heimdall::http` and `heimdall::actor`.
-- `src/heimdall/http*`: the HTTP server (`server`, `request`, `response`, `header`, `errors`),
+- `src/heimdall/http*`: the HTTP server (`server`, `request`, `response`, `header`, `errors`, the
+  `HttpResponseCode` enum and its reason phrases in `code`, `code::utils`),
   formerly `std::net::http`, its route table (`router`, `router::{route,segment,utils}`) and the
   `#[route]` tag binding a handler's parameters through `__pragma!parameter_infos`/`parameter_type`
   (`routing`, `routing::utils`).
