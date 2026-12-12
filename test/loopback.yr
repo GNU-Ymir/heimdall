@@ -52,19 +52,12 @@ pub fn parse(raw: [c8])-> HttpRequest
     client:.sendRawBlocking(raw);
     client:.dispose();
 
-    accepted:.setRecvTimeout(seconds(5u64));
-    let rqt = {
-        HttpRequest(alias accepted)
-    } catch {
-        err: &HttpError => {
-            accepted:.dispose();
-            throw err;
-        }
-    };
-
+    let read = HttpRequest::receive(alias accepted).run();
     accepted:.dispose();
-
-    rqt
+    match read {
+        Ok(rqt) => rqt
+        Err(err: &HttpError) => throw err;
+    }
 }
 
 /**

@@ -103,3 +103,15 @@ __test everyCodeHasItsReason {
         err => { println(err); assert(false, "threw"); }
     }
 }
+
+__test refusalHeaders { // the response refusing a request with an error sets the headers of the error
+    let err = (copy HttpError(HttpResponseCode::UNAUTHORIZED, msg-> "who?")).withHeader("WWW-Authenticate", "Basic");
+    let response = HttpResponse(err).encode();
+    assert(response.startsWith("HTTP/1.1 401 Unauthorized\r\n"), "a");
+    assert(contains(response, "WWW-Authenticate: Basic\r\n"), "b");
+    assert(response.endsWith("\r\n\r\nwho?"), "c");
+
+    let common = HttpError::common(HttpResponseCode::UNAUTHORIZED);
+    let _ = common.withHeader("X-Shared", "no");
+    assert(common.headers.len == 0us, "d"); // a copy carries the header, the shared error is left as it is
+}

@@ -9,8 +9,17 @@ in request;
 use std::{char, net, net::tcp, stream};
 use std::algorithm::searching;
 use std::fs;
+use std::concurrency;
+use etc::c::socket;
+use etc::runtime::errno;
 
 def HttpRequestBodyLimit = std::unit::MemorySize::MB(100);
+
+// the most bytes a read of the head of a request takes at once
+def HEAD_CHUNK = 4096us;
+
+// the longest head of a request
+def HEAD_LIMIT = std::unit::MemorySize::KB(64);
 
 pub record HttpRequest {
 
@@ -41,40 +50,25 @@ pub record HttpRequest {
      */
 
     /**
-     * Construct the request from a network tcp client
-     * @params:
-     *    - sock: the stream to the connected client
+     * An empty request, of no method, url, header nor body
      */
-    pub self (dmut sock: &TcpStream)
-        throws errors::HttpError
-    {
-        self:.read(alias sock);
-    }
+    pub self () {}
 
     /**
-     * Read the request from the incoming socket
-     * */
-    fn read(mut self, dmut sock: &TcpStream)
+     * Construct the request from the lines of its head, without their line breaks
+     * @params:
+     *    - head: the request line, then the header lines
+     */
+    pub self (head: [[c8]])
         throws errors::HttpError
     {
-        let dmut buffer = copy ['\u{0}' ; 255];
-        // The first line of http request is the method
-        self:.parseMethod(self:.readLine(alias sock, alias buffer));
-
-        // Followed by header information
-        loop {
-            let line = self:.readLine(alias sock, alias buffer);
-            if line.len == 0 {
-                break;
-            }
-
-            self:.parseHeaderLine(line);
+        if head.len == 0us {
+            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
         }
 
-
-        // And then content value
-        if self._header.contentLength != 0 {
-            self._body = self.readContent(alias sock, self._header.contentLength);
+        self:.parseMethod(head[0]);
+        for line in head[1us .. $] {
+            self:.parseHeaderLine(line);
         }
     }
 
@@ -118,6 +112,13 @@ pub record HttpRequest {
     @field
     pub fn body(self)-> [c8] {
         self._body
+    }
+
+    /**
+     * Set the body of the request, read after its head
+     * */
+    pub fn setBody(mut self, body: [c8]) {
+        self._body = body;
     }
 
     /**
@@ -312,47 +313,10 @@ pub record HttpRequest {
     /*!
      * ====================================================================================================
      * ====================================================================================================
-     * ====================================          READING          =====================================
+     * ====================================          TRIMMING          ====================================
      * ====================================================================================================
      * ====================================================================================================
      */
-
-    /**
-     * Read a line in the http request
-     * @params:
-     *     - buffer: a preallocated buffer to improve reading speed
-     * */
-    fn readLine(mut self, dmut sock: &TcpStream, dmut buffer: [c8])-> dmut[c8]
-        throws errors::HttpError
-    {
-        let dmut res = alias buffer;
-        let mut i = 0us, mut one = 0;
-        loop {
-            let c = {
-                sock:.receiveBlocking!{c8} ()
-            } catch {
-                _ => throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-            };
-
-            if c == '\n' && one != 0 { break; }
-            if c == '\r' { one += 1; }
-            else {
-                if i >= buffer.len {
-                    res ~= [c];
-                } else {
-                    res[i] = c;
-                }
-
-                i += 1;
-            }
-
-            if i > std::unit::MemorySize::KB(2) {
-                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-            }
-        }
-
-        alias res[0 .. i]
-    }
 
     /**
      * Trim a string by removing spaces in front and back of the string
@@ -365,34 +329,6 @@ pub record HttpRequest {
         while end > fst && std::char::isWhite(line[end - 1us]) { end -= 1us; }
 
         copy line[fst .. end]
-    }
-
-    /**
-     * Read the content part from the request
-     * @params:
-     *    - sock: the socket sending the data
-     *    - len: the length of the body
-     * @returns: the body
-     * @throws:
-     *   - AssertError: if read failed
-     * */
-    fn readContent(self, dmut sock: &TcpStream, len: u32)-> [c8]
-        throws errors::HttpError
-    {
-        if len > HttpRequestBodyLimit {
-            throw errors::HttpError::common(HttpResponseCode::REQUEST_ENTITY_TOO_LARGE);
-        }
-
-        {
-            let dmut buffer = copy ['\u{0}' ; len];
-            sock:.receiveRawBlocking(alias buffer);
-
-            return buffer;
-        } catch {
-            _ => {
-                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-            }
-        }
     }
 
     /*!
@@ -425,4 +361,144 @@ pub record HttpRequest {
         }
     }
 
+}
+
+@companion
+pub mod HttpRequest {
+
+    /**
+     * Read a request from `sock`, awaiting the reactor whenever nothing has arrived
+     * @returns: the request, or the HttpError refusing it, a 400 for a request the client left unfinished
+     * */
+    pub async receive(dmut sock: &TcpStream)-> (HttpRequest throws errors::HttpError)? {
+        let mut data: [c8] = [];
+        let mut end = 0us;
+        loop {
+            if let Ok(e) = headEnd(data) {
+                end = e;
+                break;
+            }
+
+            if data.len > HEAD_LIMIT {
+                return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
+            }
+
+            let chunk = await readSome(alias sock);
+            if chunk.len == 0us {
+                return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
+            }
+
+            data = data ~ chunk;
+        }
+
+        let head = splitLines(data[0us .. end]);
+        for line in head {
+            if line.len > std::unit::MemorySize::KB(2) {
+                return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
+            }
+        }
+
+        let parsed = (HttpRequest(head))?;
+        if let Err(err: &errors::HttpError) = parsed {
+            return errors::HttpError::refusal!{HttpRequest} (err);
+        }
+
+        let mut rqt = parsed ?? HttpRequest();
+        await withBody(alias sock, alias rqt, data[end + 4us .. $])
+    }
+
+    /**
+     * Read the body of `rqt` from `sock`, as long as its Content-Length says
+     * @params:
+     *    - received: the bytes received after the head, the start of the body
+     * @returns: the request with its body, or the HttpError refusing it
+     * */
+    async withBody(dmut sock: &TcpStream, mut rqt: HttpRequest, received: [c8])-> (HttpRequest throws errors::HttpError)? {
+        let len = cast!usize(rqt.header.contentLength);
+        if len == 0us { return (rqt)?; }
+        if len > HttpRequestBodyLimit {
+            return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::REQUEST_ENTITY_TOO_LARGE));
+        }
+
+        let mut ret = alias rqt;
+        if received.len >= len {
+            ret:.setBody(received[0us .. len]);
+            return (ret)?;
+        }
+
+        let dmut rest = copy ['\u{0}' ; len - received.len];
+        if let Err(_) = await sock:.receiveRaw(alias rest) {
+            return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
+        }
+
+        ret:.setBody(received ~ rest);
+        (ret)?
+    }
+
+    /**
+     * Read what `sock` received, at most `HEAD_CHUNK` bytes, awaiting the reactor while it has nothing
+     * @returns: the bytes read, empty once the connection is closed or the read failed
+     * @info: `TcpStream` only reads a given number of bytes, the read goes through the socket itself
+     * */
+    async readSome(dmut sock: &TcpStream)-> [c8] {
+        let buffer = copy ['\u{0}' ; HEAD_CHUNK];
+        let mut got = -1;
+        let mut fd = sock.getHandle();
+        while got < 0 && fd > 0 {
+            errno(ErrnoValue::NONE);
+            got = socket::recv(fd, cast!{*void} (buffer.ptr), cast!u32(buffer.len), cast!i32(SocketFlag::MSG_DONTWAIT));
+            if got < 0 {
+                let err = errno();
+                if err == ErrnoValue::EAGAIN {
+                    await readable(fd);
+                    fd = sock.getHandle();
+                } else if err != ErrnoValue::EINTR {
+                    got = 0;
+                }
+            }
+        }
+
+        if got <= 0 {
+            // a read of the stream itself finds the end too, and marks it closed for the response
+            let _ = await sock:.receive!{c8} ();
+            return [];
+        }
+
+        buffer[0us .. cast!usize(got)]
+    }
+
+    /**
+     * @returns: the index of the empty line ending the head of a request in `data`, none if it is not received yet
+     * */
+    fn headEnd(data: [c8])-> (usize)? {
+        if data.len < 4us { return none; }
+        for i in 0us .. data.len - 3us {
+            if data[i] == '\r' && data[i + 1us] == '\n' && data[i + 2us] == '\r' && data[i + 3us] == '\n' {
+                return (i)?;
+            }
+        }
+
+        none
+    }
+
+    /**
+     * @returns: the lines of `head`, without their line breaks
+     * */
+    fn splitLines(head: [c8])-> [[c8]] {
+        let mut lines: [[c8]] = [];
+        let mut start = 0us;
+        let mut i = 0us;
+        while i + 1us < head.len {
+            if head[i] == '\r' && head[i + 1us] == '\n' {
+                lines ~= [head[start .. i]];
+                start = i + 2us;
+                i += 2us;
+            } else {
+                i += 1us;
+            }
+        }
+
+        lines ~= [head[start .. $]];
+        lines
+    }
 }
