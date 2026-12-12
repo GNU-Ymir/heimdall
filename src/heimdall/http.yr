@@ -8,14 +8,14 @@
 
 in http;
 
+mod ::code;
+mod ::errors;
+mod ::header;
 mod ::request;
 mod ::response;
-mod ::header;
-mod ::errors;
-mod ::server;
 mod ::router;
+mod ::server;
 pub mod ::routing;
-
 
 pub def HttpRequestKind: header::HttpRequestKind;
 pub def HttpVersion: header::HttpVersion;
@@ -31,7 +31,7 @@ pub def HttpRequest: request::HttpRequest;
  * Record containing the content of an http response to a client
  * */
 pub def HttpResponse: response::HttpResponse;
-pub def HttpResponseCode: response::HttpResponseCode;
+pub def HttpResponseCode: code::HttpResponseCode;
 
 /**
  * Http server answering client http requests
@@ -47,7 +47,7 @@ pub def HttpResponseCode: response::HttpResponseCode;
  *
  * fn onHome(rqt: HttpRequest)-> HttpResponse {
  *    println("Resquesting home: ", rqt);
- *    HttpResponse(200u32, body-> "OK")
+ *    HttpResponse(HttpResponseCode::OK, body-> "OK")
  * }
  *
  * fn onLogin(rqt: HttpRequest)-> HttpResponse {
@@ -56,13 +56,13 @@ pub def HttpResponseCode: response::HttpResponseCode;
  *    {
  *        let js = json::parse(rqt.body);
  *        if let (Str(value-> "alice"), Str(value-> "password")) = (js["user"], js["password"]) {
- *            return HttpResponse(200u32, body-> "Logged in");
+ *            return HttpResponse(HttpResponseCode::OK, body-> "Logged in");
  *        }
  *    } catch {
  *        _ => {} // malformed body, or missing keys
  *    }
  *
- *    HttpResponse(403u32)
+ *    HttpResponse(HttpResponseCode::FORBIDDEN)
  * }
  *
  * fn main() {

@@ -1,0 +1,86 @@
+/**
+ * Module containing the utilities of the http status codes
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in utils;
+
+/**
+ * @returns: the reason phrase of `code`, sent after it in the status line of a response
+ * */
+pub fn message(code: HttpResponseCode)-> [c8] {
+    match code {
+        // INFORMATION
+        HttpResponseCode::CONTINUE => "Continue",
+        HttpResponseCode::SWITCHING_PROTOCOL => "Switching Protocol",
+        HttpResponseCode::PROCESSING => "Processing",
+        HttpResponseCode::EARLY_HINTS => "Early Hints",
+
+        // SUCCESS
+        HttpResponseCode::OK => "OK",
+        HttpResponseCode::CREATED => "Created",
+        HttpResponseCode::ACCEPTED => "Accepted",
+        HttpResponseCode::NON_AUTH_INFO => "Non-Authoritative Information",
+        HttpResponseCode::NO_CONTENT => "No Content",
+        HttpResponseCode::RESET_CONTENT => "Reset Content",
+        HttpResponseCode::PARTIAL_CONTENT => "Partial Content",
+        HttpResponseCode::MULTI_STATUS => "Multi-Status",
+        HttpResponseCode::ALREADY_REPORTED => "Already Reported",
+        HttpResponseCode::CONTENT_DIFFERENT => "Content Different",
+        HttpResponseCode::IM_USED => "IM Used",
+
+        // REDIRECTION
+        HttpResponseCode::MULTIPLE_CHOICE => "Multiple Choice",
+        HttpResponseCode::MOVED_PERMANENTLY => "Moved Permanently",
+        HttpResponseCode::FOUND => "Found",
+        HttpResponseCode::SEE_OTHER => "See Other",
+        HttpResponseCode::NOT_MODIFIED => "Not Modified",
+        HttpResponseCode::USE_PROXY => "Use Proxy",
+        HttpResponseCode::TEMPORARY_REDIRECT => "Temporary Redirect",
+        HttpResponseCode::PERMANENT_REDIRECT => "Permanent Redirect",
+        HttpResponseCode::TOO_MANY_REDIRECT => "Too many Redirect",
+
+        // CLIENT ERROR
+        HttpResponseCode::BAD_REQUEST => "Bad Request",
+        HttpResponseCode::UNAUTHORIZED => "Unauthorized",
+        HttpResponseCode::PAYMENT_REQUIRED => "Payment Required",
+        HttpResponseCode::FORBIDDEN => "Forbidden",
+        HttpResponseCode::NOT_FOUND => "Not Found",
+        HttpResponseCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
+        HttpResponseCode::NOT_ACCEPTABLE => "Not Acceptable",
+        HttpResponseCode::PROXY_AUTH_REQUIRED => "Proxy Authentication Required",
+        HttpResponseCode::REQUEST_TIMEOUT => "Request Timeout",
+        HttpResponseCode::CONFLICT => "Conflict",
+        HttpResponseCode::GONE => "Gone",
+        HttpResponseCode::LENGTH_REQUIRED => "Length Required",
+        HttpResponseCode::PRECONDITION_FAILED => "Precondition Failed",
+        HttpResponseCode::REQUEST_ENTITY_TOO_LARGE => "Request Entity Too Large",
+        HttpResponseCode::REQUEST_URI_TOO_LONG => "Request URI Too Long",
+        HttpResponseCode::UNSUPPORTED_MEDIA_TYPE => "Unsupported Media Type",
+        HttpResponseCode::REQUEST_RANGE_INCORRECT => "Request Range Incorrect",
+        HttpResponseCode::EXPECTATION_FAILED => "Expectation Failed",
+        HttpResponseCode::I_M_A_TEAPOT => "I'm a teapot",
+        HttpResponseCode::PAGE_EXPIRED => "Page Expired",
+        HttpResponseCode::BAD_MAPPING => "Bad Mapping",
+        HttpResponseCode::TOO_EARLY => "Too Early",
+        HttpResponseCode::UPGRADE_REQUIRED => "Upgrade Required",
+        HttpResponseCode::PRECONDITION_REQUIRED => "Precondition Required",
+        HttpResponseCode::TOO_MANY_REQUESTS => "Too Many Requests",
+        HttpResponseCode::REQUEST_HEADER_FIELDS_TOO_LARGE => "Request Header Fields Too Large",
+        HttpResponseCode::UNAVAILABLE_FOR_LEGAL_REASONS => "Unavailable For Legal Reasons",
+        HttpResponseCode::UNRECOVERABLE_ERROR => "Unrecoverable Error",
+
+        // SERVER ERROR
+        HttpResponseCode::INTERNAL_SERVER_ERROR => "Internal Server Error",
+        HttpResponseCode::NOT_IMPLEMENTED => "Not Implemented",
+        HttpResponseCode::BAD_GATEWAY => "Bad Gateway",
+        HttpResponseCode::SERVICE_UNAVAILABLE => "Service Unavailable",
+        HttpResponseCode::GATEWAY_TIMEOUT => "Gateway Timeout",
+        HttpResponseCode::HTTP_VERSION_UNSUPPORTED => "Http Version Unsupported",
+        HttpResponseCode::VARIANT_ALSO_NEGOTIATE => "Variant Also Negotiate",
+        HttpResponseCode::BANDWIDTH_LIMIT_EXCESS => "Bandwidth Limit Excess",
+        HttpResponseCode::NOT_EXTENDED => "Not extended",
+        HttpResponseCode::NETWORK_AUTH_REQUIRED => "Network authentication required",
+    }
+}

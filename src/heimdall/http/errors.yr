@@ -1,37 +1,70 @@
 /**
- *
- * @Authors: Emile Cadorel
- * @Licence: GPLv3
+ * Module containing the error refusing an http request
+ * @authors: Emile Cadorel
+ * @license: GPLv3
  */
 
 in errors;
+
+// The errors with no message a thread already built, by code
+@thread
+lazy mut __COMMON_ERRORS__: [HttpResponseCode => mut &HttpError] = copy [];
 
 /**
  * Error message thrown when an error occurs during the management of client request/responses
  * */
 pub class HttpError over core::exception::Exception {
 
-    // The error code thrown(expect a valid HttpResponseCode)
-    pub let code: u32;
+    // The code of the response refusing the request
+    pub let code: HttpResponseCode;
 
-    // The message of the error
-    pub let msg: [c8];
+    // The message sent to the client, as the body of the response
+    pub let clientMessage: [c8];
 
-    pub self (code: u32, msg: [c8] = "")
+    // The message kept for diagnosis (logs, error signal), the client message if none is given
+    pub let internalMessage: [c8];
+
+    /**
+     * @params:
+     *    - code: the code of the response refusing the request
+     *    - msg: the message sent to the client
+     *    - internalMessage: the message kept for diagnosis, `msg` if empty
+     * */
+    pub self (code: HttpResponseCode, msg: [c8] = "", internalMessage: [c8] = "")
         with code = code
-        , msg = msg
+        , clientMessage = msg
+        , internalMessage = (if (internalMessage != "") { internalMessage } else { msg })
     {}
 
     impl std::stream::Streamable {
         pub over toStream(self, dmut stream: &std::stream::StringStream) {
             stream:.write(self.__typeinfo__.name);
             if (self.trace.len != 0u64) {
-                stream:.write(" ("):.write(self.code):.write(") : "):.writeln(self.msg);
+                stream:.write(" ("):.write(self.code):.write(") : "):.writeln(self.internalMessage);
                 stream:.write(self.getStackTrace());
             } else {
-                stream:.write(" ("):.write(self.code):.write(") : "):.writeln(self.msg);
+                stream:.write(" ("):.write(self.code):.write(") : "):.writeln(self.internalMessage);
             }
         }
     }
 
+}
+
+@companion
+pub mod HttpError {
+
+    /**
+     * @returns: an error of code `code` with no message, built once per thread rather than for
+     *           every request it refuses
+     * @info: an exception only captures its trace when built, a shared one is never written to
+     * */
+    pub fn common(code: HttpResponseCode)-> &HttpError {
+        if let Ok(err) = __COMMON_ERRORS__[code] {
+            return err;
+        }
+
+        let err = copy HttpError(code);
+        __COMMON_ERRORS__[code] = err;
+        err
+    }
 }

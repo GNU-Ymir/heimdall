@@ -74,7 +74,10 @@ pub fn refusal(raw: [c8])-> u32 {
     {
         parse(raw);
     } catch {
-        err: &HttpError => { return err.code; }
+        err: &HttpError => {
+            let code: u16 = err.code;
+            return cast!u32(code);
+        }
         _ => { return 0u32; }
     }
 
