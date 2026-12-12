@@ -7,5 +7,5 @@
 #   (release tag = GYLLIR_VERSION, asset = gyllir_<GYLLIR_VERSION>_amd64.deb).
 # - LLVM_VERSION: the major of the LLVM brokkr is linked against (libLLVM.so.<major>, from the
 #   libllvm<major> package), which the brokkr gyllir installs does not bring along.
-GYLLIR_VERSION=1.17.0
+GYLLIR_VERSION=1.19.0
 LLVM_VERSION=21
