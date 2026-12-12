@@ -21,12 +21,13 @@ pub record Route {
     // The methods the route answers, a mask of `HttpRequestKind`
     pub let method: u32;
 
-    pub let handler: dg (request::HttpRequest)-> response::HttpResponse;
+    // The function answering the route, the error it returns being answered by the server
+    pub let handler: dg (request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)?;
 
     // The function a `#[route]` tag registered, empty for a route set at run time
     pub let name: [c8];
 
-    pub self (pattern: [c8], method: u32, handler: dg (request::HttpRequest)-> response::HttpResponse, name: [c8] = "")
+    pub self (pattern: [c8], method: u32, handler: dg (request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)?, name: [c8] = "")
         with pattern = pattern
         , segments = Segment::parsePattern(pattern)
         , method = method

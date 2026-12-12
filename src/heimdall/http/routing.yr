@@ -17,7 +17,8 @@ pub mod ::utils;
  * Each parameter of the function receives the segment of its name, or else the query parameter of
  * its name, converted to its type (`[c8]`, `bool` or a number), an `HttpRequest` parameter
  * receiving the request. A missing or invalid value is answered with a 400 naming the parameter.
- * The function returns an `HttpResponse`, or a `[c8]` answered as a 200 `text/plain`.
+ * The function returns an `HttpResponse`, or a `[c8]` answered as a 200 `text/plain`. It throws
+ * nothing but `HttpError`s, answered with their code and client message.
  * @info: the methods of a mask are summed, gyc not evaluating `|` at compile time (YMI-277)
  * @example:
  * ```
@@ -32,7 +33,7 @@ pub mod ::utils;
  *
  * #[route ("/files/{*path}", method-> HttpRequestKind::GET + HttpRequestKind::HEAD, group-> "files")]
  * fn getFile(path: [c8], rqt: HttpRequest)-> HttpResponse {
- *     HttpResponse(200u32, body-> path ~ " for " ~ rqt.header.userAgent)
+ *     HttpResponse(HttpResponseCode::OK, body-> path ~ " for " ~ rqt.header.userAgent)
  * }
  *
  * fn main()

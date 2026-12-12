@@ -28,7 +28,7 @@ fn search(q: [c8], exact: bool)-> [c8] {
 
 #[route ("/agent/{name}", group-> "routing")]
 fn agent(rqt: HttpRequest, name: [c8])-> HttpResponse {
-    HttpResponse(201u32, body-> name ~ " with " ~ rqt.header.userAgent)
+    HttpResponse(HttpResponseCode::CREATED, body-> name ~ " with " ~ rqt.header.userAgent)
 }
 
 #[route ("/files/{*path}", group-> "routing")]
@@ -60,13 +60,13 @@ fn changeItem(rqt: HttpRequest, id: u32)-> [c8] {
 fn forbidden(id: u32)-> [c8]
     throws HttpError
 {
-    if id == 0u32 { throw copy HttpError(403u32, msg-> "not this one"); }
+    if id == 0u32 { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "not this one"); }
     "allowed"
 }
 
 #[route ("/", group-> "routing")]
 fn root()-> HttpResponse {
-    HttpResponse(200u32, body-> "root")
+    HttpResponse(HttpResponseCode::OK, body-> "root")
 }
 
 #[route ("/users/{id}", group-> "other")]
@@ -205,9 +205,9 @@ __test serversAnswerTheirGroup {
 
 fn onPattern(rqt: HttpRequest)-> HttpResponse {
     if let Ok(v) = rqt.pathParameters["name"] {
-        HttpResponse(200u32, body-> "hello " ~ v)
+        HttpResponse(HttpResponseCode::OK, body-> "hello " ~ v)
     } else {
-        HttpResponse(500u32)
+        HttpResponse(HttpResponseCode::INTERNAL_SERVER_ERROR)
     }
 }
 

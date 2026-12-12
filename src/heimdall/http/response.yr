@@ -41,6 +41,20 @@ pub record HttpResponse {
     {}
 
     /**
+     * @returns: a copy of the response, with the header `key` set to `value`
+     * */
+    pub fn withHeader(self, key: [c8], value: [c8])-> HttpResponse {
+        let mut ret = HttpResponse(self.code, body-> self.body, contentType-> self.header.contentType);
+        ret.header.version = self.header.version;
+        for k, v in self.header.unmanaged {
+            ret.header.unmanaged[k] = v;
+        }
+
+        ret.header.unmanaged[key] = value;
+        ret
+    }
+
+    /**
      * Send the response through the socket accepting HTTP response
      * */
     pub fn send(self, dmut sock: &TcpStream)

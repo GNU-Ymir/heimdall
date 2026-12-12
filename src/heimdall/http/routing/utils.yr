@@ -6,11 +6,9 @@
 
 in utils;
 
-use std::{conv, log, traits};
+use std::{conv, traits};
 
 use heimdall::http::{errors, request, response};
-
-lazy __LOG__ = Logger("heimdall::http::routing");
 
 /*!
  * ====================================================================================================
@@ -70,37 +68,51 @@ pub def isAnswer {T} = cte (template!{T}{U of response::HttpResponse} || templat
 
 /**
  * Call `F` with the parameters bound from `rqt`, and answer with what it returns
+ * @returns: the response, or an `HttpError`: a 400 naming a parameter that cannot be bound, or the
+ *           error thrown by `F`
  * */
-pub fn invoke {fn F} (rqt: request::HttpRequest)-> response::HttpResponse {
-    cte if (__pragma!parameter_infos (F).len == 0us) {
-        cte if (__pragma!function_infos (F).isThrowing) {
-            {
-                answer(F ())
-            } catch {
-                err => failure(rqt, err)
-            }
-        } else {
-            let _ = rqt;
-            answer(F ())
-        }
-    } else {
-        let mut unbound = "";
-        let args = collect!{F, 1us} (rqt, ref unbound, (bind!{F, 0us} (rqt, ref unbound),));
-        if unbound != "" {
-            return refusal(rqt, 400u32, unbound);
-        }
-
-        cte if (__pragma!function_infos (F).isThrowing) {
-            {
-                answer(F (expand args))
-            } catch {
-                err => failure(rqt, err)
-            }
-        } else {
-            answer(F (expand args))
-        }
-    }
+pub fn invoke {fn F} (rqt: request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)? {
+    (call!{F} (rqt))?
 }
+
+/**
+ * Call `F` with the parameters bound from `rqt`
+ * */
+pub fn if (__pragma!parameter_infos (F).len == 0us && !__pragma!function_infos (F).isThrowing) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse {
+    let _ = rqt;
+    answer(F ())
+}
+
+pub fn if (__pragma!parameter_infos (F).len == 0us && __pragma!function_infos (F).isThrowing) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse
+    throws errors::HttpError
+{
+    cte assert (throwsHttpErrors!{typeof ((F ())?)}, __pragma!function_infos (F).name ~ ROUTE_THROWS);
+    let _ = rqt;
+    answer(F ())
+}
+
+pub fn if (__pragma!parameter_infos (F).len != 0us) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse
+    throws errors::HttpError
+{
+    let mut unbound = "";
+    let args = collect!{F, 1us} (rqt, ref unbound, (bind!{F, 0us} (rqt, ref unbound),));
+    if unbound != "" {
+        throw copy errors::HttpError(HttpResponseCode::BAD_REQUEST, msg-> unbound);
+    }
+
+    cte if (__pragma!function_infos (F).isThrowing) {
+        cte assert (throwsHttpErrors!{typeof ((F (expand args))?)}, __pragma!function_infos (F).name ~ ROUTE_THROWS);
+    }
+
+    answer(F (expand args))
+}
+
+def ROUTE_THROWS = " throws an exception that is not an HttpError, where a route throws nothing but HttpErrors";
+
+/**
+ * True if the option `O`, holding the result of a call, holds nothing but `HttpError`s
+ * */
+def throwsHttpErrors {O} = cte (template!{O}{U of (R throws errors::HttpError)?, R});
 
 /**
  * Add to `args` the parameters of `F` from the `N`th one
@@ -167,24 +179,6 @@ pub fn answer {T} (value: T)-> response::HttpResponse {
     cte if (template!{T}{U of response::HttpResponse}) {
         value
     } else {
-        response::HttpResponse(200u32, body-> value)
+        response::HttpResponse(HttpResponseCode::OK, body-> value)
     }
-}
-
-fn refusal(rqt: request::HttpRequest, code: u32, msg: [c8])-> response::HttpResponse {
-    let dmut ret = response::HttpResponse(code, body-> msg);
-    ret.header.version = rqt.header.version;
-    ret
-}
-
-/**
- * The response to an error thrown by a route, an `HttpError` being answered with its code and message
- * */
-fn failure(rqt: request::HttpRequest, err: &Exception)-> response::HttpResponse {
-    if let e: &errors::HttpError = err {
-        return refusal(rqt, e.code, e.msg);
-    }
-
-    __LOG__.warn("route ", rqt.url, " failed: ", err);
-    refusal(rqt, 500u32, "")
 }

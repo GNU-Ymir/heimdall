@@ -12,11 +12,9 @@ use core::concurrency;
 
 use etc::c::{files, poll};
 
-use std::{log, net, net::tcp};
+use std::{net, net::tcp};
 use std::concurrency;
 use std::fs;
-
-lazy __LOG__ = Logger("heimdall::http::server");
 
 /**
  * Multi threaded http server, managing client request using a task pool
@@ -68,6 +66,26 @@ pub class HttpServer {
     /*!
      * ====================================================================================================
      * ====================================================================================================
+     * ====================================          SIGNALS          =====================================
+     * ====================================================================================================
+     * ====================================================================================================
+     */
+
+    // The functions called when a request is read
+    let dmut _onRequestSlots: [dg (ref request::HttpRequest)-> void] = [];
+
+    // The functions called when a request is answered
+    let dmut _onAnswerSlots: [dg (ref request::HttpRequest, HttpResponseCode)-> void] = [];
+
+    // The functions called when a request is refused by an error
+    let dmut _onErrorSlots: [dg (ref request::HttpRequest, &errors::HttpError)-> void] = [];
+
+    // The functions called when a connection fails outside of a routed request
+    let dmut _onConnectionErrorSlots: [dg (&Exception)-> void] = [];
+
+    /*!
+     * ====================================================================================================
+     * ====================================================================================================
      * =====================================          ROUTES          =====================================
      * ====================================================================================================
      * ====================================================================================================
@@ -76,8 +94,8 @@ pub class HttpServer {
     // The routes the server answers
     let dmut _router: &router::Router = copy router::Router();
 
-    // Method called on 404 not found
-    let mut _on404: (dg (request::HttpRequest)-> response::HttpResponse)? = none;
+    // The functions building the response refusing a request, by the code of the error refusing it
+    let dmut _errorHandlers: [HttpResponseCode => dg (request::HttpRequest, &errors::HttpError)-> response::HttpResponse] = copy [];
 
     /*!
      * ====================================================================================================
@@ -143,12 +161,12 @@ pub class HttpServer {
      *
      * fn onAdd(rqt: HttpRequest)-> HttpResponse {
      *    println("/add route: ", rqt);
-     *    HttpResponse(200u32)
+     *    HttpResponse(HttpResponseCode::CREATED)
      * }
      *
      * fn onGet(rqt: HttpRequest)-> HttpResponse {
      *    println("/get route: ", rqt);
-     *    HttpResponse(200u32)
+     *    HttpResponse(HttpResponseCode::OK)
      * }
      *
      * let dmut server = copy HttpServer();
@@ -156,36 +174,210 @@ pub class HttpServer {
      * server:.route(Path("/add"), &onAdd, method-> HttpRequestKind::POST | HttpRequestKind::GET);
      * ```
      * */
-    pub fn route(mut self, path: Path, sig: dg (request::HttpRequest)-> response::HttpResponse, method: u32 = header::HttpRequestKind::GET) {
-        self._router:.set(router::route::Route(path.toStr(), method, sig));
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> response::HttpResponse, method: u32 = header::HttpRequestKind::GET) {
+        let answer = copy |rqt: request::HttpRequest|-> (response::HttpResponse throws errors::HttpError)? => (handler(rqt))?;
+        self._router:.set(router::route::Route(path.toStr(), method, answer));
+    }
+
+    /**
+     * Set a route whose handler can throw, the `HttpError` it returns being answered as the error of a `#[route]` function
+     * @example:
+     * ```
+     * use std::fs;
+     *
+     * use heimdall::http;
+     *
+     * fn onSecret(rqt: HttpRequest)-> HttpResponse
+     *     throws HttpError
+     * {
+     *    if rqt.header.userAgent == "" { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "who are you?"); }
+     *    HttpResponse(HttpResponseCode::OK, body-> "secret")
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.route(Path("/secret"), &?onSecret);
+     * ```
+     * */
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)?, method: u32 = header::HttpRequestKind::GET) {
+        self._router:.set(router::route::Route(path.toStr(), method, handler));
     }
 
     /**
      * Remove the routes matching the same paths as `path`
      * @example
      * ```
+     * use std::fs;
+     *
+     * use heimdall::http;
+     *
+     * fn onGet(_: HttpRequest)-> HttpResponse {
+     *    HttpResponse(HttpResponseCode::OK)
+     * }
+     *
      * let dmut server = copy HttpServer();
-     * server:.route(Path("/get"), &onGet); // Default method is GET
+     * server:.route(Path("/get"), &onGet);
      *
      * server:.del(Path("/get")); // no longer answer the /get route
-     * * ```
+     * ```
      * */
     pub fn del(mut self, path: Path) {
         self._router:.remove(path.toStr());
     }
 
     /**
-     * Set the function to call on routing problem, instead of returning simple empty 404 response
+     * Set the function building the response refusing a request with an error of code `code`, in
+     * place of a response holding the code and the client message of the error
+     * @info: it is called for the errors of a routed request (404, 405, a parameter that cannot be
+     *        bound, an error thrown by a route), not for a request that cannot be read
+     * @example:
+     * ```
+     * use heimdall::http;
+     *
+     * fn onMissing(rqt: HttpRequest, _: &HttpError)-> HttpResponse {
+     *    HttpResponse(HttpResponseCode::NOT_FOUND, body-> "nothing at " ~ rqt.url.toStr())
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.setErrorHandler(HttpResponseCode::NOT_FOUND, &onMissing);
+     * ```
      * */
-    pub fn setOn404(mut self, sig: dg (request::HttpRequest)-> response::HttpResponse) {
-        self._on404 = (sig)?;
+    pub fn setErrorHandler(mut self, code: HttpResponseCode, handler: dg (request::HttpRequest, &errors::HttpError)-> response::HttpResponse) {
+        self._errorHandlers[code] = handler;
     }
 
     /**
-     * Reset the function to call on routing problem, reseting default behavior
+     * Remove the function building the response refusing a request with an error of code `code`
      * */
-    pub fn delOn404(mut self) {
-        self._on404 = none;
+    pub fn delErrorHandler(mut self, code: HttpResponseCode) {
+        self._errorHandlers:.remove(code);
+    }
+
+    /*!
+     * ====================================================================================================
+     * ====================================================================================================
+     * ====================================          SIGNALS          =====================================
+     * ====================================================================================================
+     * ====================================================================================================
+     */
+
+    /**
+     * Call `slot` with every request the server reads, before it is routed
+     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @example:
+     * ```
+     * use std::io;
+     *
+     * use heimdall::http;
+     *
+     * fn onRequest(ref rqt: HttpRequest) {
+     *    println(rqt.url);
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.connectOnRequest(&onRequest);
+     * ```
+     * */
+    pub fn connectOnRequest(mut self, slot: dg (ref request::HttpRequest)-> void) {
+        for s in self._onRequestSlots {
+            if s == slot { return; }
+        }
+
+        self._onRequestSlots ~= [slot];
+    }
+
+    /**
+     * Call `slot` with every request answered by a route, and the code of its response
+     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @example:
+     * ```
+     * use std::io;
+     *
+     * use heimdall::http;
+     *
+     * fn onAnswer(ref rqt: HttpRequest, code: HttpResponseCode) {
+     *    println(rqt.url, " -> ", code);
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.connectOnAnswer(&onAnswer);
+     * ```
+     * */
+    pub fn connectOnAnswer(mut self, slot: dg (ref request::HttpRequest, HttpResponseCode)-> void) {
+        for s in self._onAnswerSlots {
+            if s == slot { return; }
+        }
+
+        self._onAnswerSlots ~= [slot];
+    }
+
+    /**
+     * Call `slot` with every routed request refused by an error (404, 405, a parameter that cannot
+     * be bound, an error thrown by a route), and that error
+     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @example:
+     * ```
+     * use std::io;
+     *
+     * use heimdall::http;
+     *
+     * fn onError(ref rqt: HttpRequest, err: &HttpError) {
+     *    eprintln(rqt.url, " refused: ", err.internalMessage);
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.connectOnError(&onError);
+     * ```
+     * */
+    pub fn connectOnError(mut self, slot: dg (ref request::HttpRequest, &errors::HttpError)-> void) {
+        for s in self._onErrorSlots {
+            if s == slot { return; }
+        }
+
+        self._onErrorSlots ~= [slot];
+    }
+
+    /**
+     * Call `slot` with every failure of a connection outside of a routed request: a connection that
+     * cannot be accepted (`TcpError`), a request that cannot be read (`HttpError`, answered with its
+     * code), a response that cannot be sent (`TcpError`, of code `SOCKET_CLOSED` when the client
+     * left before it, as a browser closing a connection it opened ahead of time)
+     * @warning: the slots are called by the polling and worker threads, concurrently, and are to be connected before `start`
+     * @example:
+     * ```
+     * use std::io;
+     *
+     * use heimdall::http;
+     *
+     * fn onConnectionError(err: &Exception) {
+     *    eprintln("connection failed: ", err);
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.connectOnConnectionError(&onConnectionError);
+     * ```
+     * */
+    pub fn connectOnConnectionError(mut self, slot: dg (&Exception)-> void) {
+        for s in self._onConnectionErrorSlots {
+            if s == slot { return; }
+        }
+
+        self._onConnectionErrorSlots ~= [slot];
+    }
+
+    fn emitRequest(self, ref rqt: request::HttpRequest) {
+        for s in self._onRequestSlots { s(rqt); }
+    }
+
+    fn emitAnswer(self, ref rqt: request::HttpRequest, code: HttpResponseCode) {
+        for s in self._onAnswerSlots { s(rqt, code); }
+    }
+
+    fn emitError(self, ref rqt: request::HttpRequest, err: &errors::HttpError) {
+        for s in self._onErrorSlots { s(rqt, err); }
+    }
+
+    fn emitConnectionError(self, err: &Exception) {
+        for s in self._onConnectionErrorSlots { s(err); }
     }
 
     /*!
@@ -209,10 +401,9 @@ pub class HttpServer {
 
         self._pollingTh = (th)?;
         self._ready:.wait();
-        __LOG__.info("listening on ", self._addr);
     } catch {
         e => {
-            throw copy errors::HttpError(500, msg-> std::conv::to!{[c8]} (e));
+            throw copy errors::HttpError(HttpResponseCode::INTERNAL_SERVER_ERROR, internalMessage-> std::conv::to!{[c8]} (e));
         }
     }
 
@@ -246,7 +437,7 @@ pub class HttpServer {
      *        g:.kill(); // Kill the server
      *     }
      *
-     *     HttpResponse(200u32)
+     *     HttpResponse(HttpResponseCode::OK)
      * }
      *
      * fn main ()
@@ -332,7 +523,7 @@ pub class HttpServer {
                         let dmut stream = l:.acceptBlocking();
                         self:.submitJob(alias stream);
                     } catch {
-                        err => { __LOG__.warn("failed to accept a connection: ", err); }
+                        err => { self.emitConnectionError(err); }
                     }
                 } else if let Ok(dmut i) = alias self._triggerI && i.getHandle() == event.data.fd {
                     if let Ok(1) = i:.readBlocking!u8()? {
@@ -388,11 +579,11 @@ pub class HttpServer {
             if let Ok(dmut sock) = alias self._jobs:.receive() {
                 let resp = {
                     let mut rqt = request::HttpRequest(alias sock);
-                    self.onRequest(ref rqt)
+                    self.dispatch(ref rqt)
                 } catch {
                     err => {
-                        __LOG__.debug("rejected a request: ", err);
-                        let mut resp = response::HttpResponse(err.code);
+                        self.emitConnectionError(err);
+                        let mut resp = response::HttpResponse(err);
                         resp.header.version = header::HttpVersion::V1_1;
                         resp
                     }
@@ -401,12 +592,7 @@ pub class HttpServer {
                 {
                     resp.send(alias sock);
                 } catch {
-                    // the client went away first: a connection a browser opened ahead of time and
-                    // closed unused, a page left before it finished loading. Nothing failed here
-                    err: &TcpError if err.code == TcpErrorCode::SOCKET_CLOSED => {
-                        __LOG__.debug("client closed the connection before the response was sent: ", err.msg);
-                    }
-                    err => { __LOG__.warn("failed to send a response: ", err); }
+                    err => { self.emitConnectionError(err); }
                 }
 
                 sock:.dispose();
@@ -430,25 +616,42 @@ pub class HttpServer {
      * ====================================================================================================
      */
 
-    fn onRequest(self, ref mut rqt: request::HttpRequest)-> response::HttpResponse {
+    /**
+     * The response of the route matching `rqt`, or of the error refusing it
+     * */
+    fn dispatch(self, ref mut rqt: request::HttpRequest)-> response::HttpResponse {
+        self.emitRequest(rqt);
+
         let parts = router::utils::splitPath(rqt.url.toStr());
         if let Ok((route, params)) = self._router.find(parts, rqt.method) {
             rqt:.setPathParameters(params);
-            route.handler(rqt)
-        } else if let Ok(allowed) = self._router.allowed(parts) {
-            let dmut ret = response::HttpResponse(405);
-            ret.header.version = rqt.header.version;
-            ret.header.unmanaged["Allow"] = utils::methodNames(allowed);
-            ret
-        } else {
-            if let Ok(on404) = self._on404 {
-                on404(rqt)
-            } else {
-                let dmut ret = response::HttpResponse(404);
-                ret.header.version = rqt.header.version;
-                ret
+            match route.handler(rqt) {
+                Ok(resp) => {
+                    self.emitAnswer(rqt, resp.code);
+                    resp
+                }
+                Err(err: &errors::HttpError) => self.refuse(rqt, err)
             }
+        } else if let Ok(allowed) = self._router.allowed(parts) {
+            self.refuse(rqt, errors::HttpError::common(HttpResponseCode::METHOD_NOT_ALLOWED))
+                .withHeader("Allow", utils::methodNames(allowed))
+        } else {
+            self.refuse(rqt, errors::HttpError::common(HttpResponseCode::NOT_FOUND))
         }
+    }
+
+    /**
+     * The response refusing `rqt` with `err`, built by the error handler of its code if there is one
+     * */
+    fn refuse(self, rqt: request::HttpRequest, err: &errors::HttpError)-> response::HttpResponse {
+        self.emitError(rqt, err);
+        if let Ok(handler) = self._errorHandlers[err.code] {
+            return handler(rqt, err);
+        }
+
+        let mut ret = response::HttpResponse(err);
+        ret.header.version = rqt.header.version;
+        ret
     }
 
     /*!

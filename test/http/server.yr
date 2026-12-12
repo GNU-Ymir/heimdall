@@ -4,7 +4,6 @@ use std::algorithm::searching;
 use std::conv;
 use std::fs;
 use std::io;
-use std::log;
 use std::net;
 use std::net::tcp;
 use std::stream;
@@ -15,27 +14,38 @@ use helpers;
 use loopback;
 
 fn onHello(_: HttpRequest)-> HttpResponse {
-    HttpResponse(200u32, body-> "hello")
+    HttpResponse(HttpResponseCode::OK, body-> "hello")
 }
 
 fn onEcho(rqt: HttpRequest)-> HttpResponse {
-    HttpResponse(200u32, body-> rqt.body)
+    HttpResponse(HttpResponseCode::OK, body-> rqt.body)
 }
 
 fn onParam(rqt: HttpRequest)-> HttpResponse {
     if let Ok(v) = rqt.parameters["name"] {
-        HttpResponse(200u32, body-> v)
+        HttpResponse(HttpResponseCode::OK, body-> v)
     } else {
-        HttpResponse(400u32)
+        HttpResponse(HttpResponseCode::BAD_REQUEST)
     }
 }
 
 fn onTeapot(_: HttpRequest)-> HttpResponse {
-    HttpResponse(418u32, body-> "short and stout")
+    HttpResponse(HttpResponseCode::I_M_A_TEAPOT, body-> "short and stout")
 }
 
-fn onMissing(rqt: HttpRequest)-> HttpResponse {
-    HttpResponse(404u32, body-> "nothing at " ~ rqt.url.toStr())
+fn onMissing(rqt: HttpRequest, _: &HttpError)-> HttpResponse {
+    HttpResponse(HttpResponseCode::NOT_FOUND, body-> "nothing at " ~ rqt.url.toStr())
+}
+
+fn onRefused(_: HttpRequest, err: &HttpError)-> HttpResponse {
+    HttpResponse(err.code, body-> "refused")
+}
+
+fn onSecret(rqt: HttpRequest)-> HttpResponse
+    throws HttpError
+{
+    if rqt.header.userAgent == "" { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "who are you?"); }
+    HttpResponse(HttpResponseCode::OK, body-> "secret")
 }
 
 /**
@@ -152,18 +162,26 @@ __test bodyTooLarge { // refused from its Content-Length, before any of the body
     }
 }
 
-__test closedConnectionIsNoWarning {
-    // A client closing its connection before the response is sent (a browser opening one ahead of
-    // time and closing it unused) is worth a debug record, not a warning with a stack trace
-    let dmut logs = copy StringStream();
-    let dmut sink: &LogSink = copy StringSink(alias logs);
-    setLevel("heimdall::http::server", Level::DEBUG);
-    addSink(alias sink);
+// what the connection-error slot of closedConnectionIsSignaled saw, one line per error
+lazy dmut __CLOSED__: &StringStream = copy StringStream();
 
+fn onClosedSlot(err: &Exception) {
+    let kind = if let e: &TcpError = err && e.code == TcpErrorCode::SOCKET_CLOSED { "closed" } else { "other" };
+    atomic __CLOSED__ { __CLOSED__:.write(kind, "\n"); }
+}
+
+fn closedRoutes(dmut server: &HttpServer) {
+    defaultRoutes(alias server);
+    server:.connectOnConnectionError(&onClosedSlot);
+}
+
+__test closedConnectionIsSignaled {
+    // A client closing its connection before the response is sent (a browser opening one ahead of
+    // time and closing it unused) reaches the connection-error slots as a closed socket
     let response = {
         // a single worker answers the connections in the order they came: once the second one is
         // answered, the first was handled
-        let dmut server = startOnLoopback(nbThreads-> 1u32);
+        let dmut server = startOnLoopback(routes-> &closedRoutes, nbThreads-> 1u32);
         {
             let dmut client = copy TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), server.port));
             client:.dispose();
@@ -179,12 +197,9 @@ __test closedConnectionIsNoWarning {
         err => { println(err); "" }
     };
 
-    removeSink(sink);
-    setLevel("heimdall::http::server", Level::INFO);
-
+    let seen = atomic __CLOSED__ { __CLOSED__[] };
     assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "the next connection should still be answered");
-    assert(contains(logs[], "client closed the connection before the response was sent"), "the closed connection should be logged at debug");
-    assert(!contains(logs[], "failed to send a response"), "a closed connection is not a warning");
+    assert(contains(seen, "closed\n"), "the closed connection should be signaled: " ~ seen);
 }
 
 fn methodRoutes(dmut server: &HttpServer) {
@@ -275,22 +290,27 @@ __test deletedRoute {
 
 fn custom404Routes(dmut server: &HttpServer) {
     defaultRoutes(alias server);
-    server:.setOn404(&onMissing);
+    server:.setErrorHandler(HttpResponseCode::NOT_FOUND, &onMissing);
 }
 
 fn reset404Routes(dmut server: &HttpServer) {
     custom404Routes(alias server);
-    server:.delOn404();
+    server:.delErrorHandler(HttpResponseCode::NOT_FOUND);
 }
 
-__test custom404 {
+fn custom405Routes(dmut server: &HttpServer) {
+    defaultRoutes(alias server);
+    server:.setErrorHandler(HttpResponseCode::METHOD_NOT_ALLOWED, &onRefused);
+}
+
+__test errorHandlers {
     {
         let custom = roundTrip("GET /nowhere HTTP/1.1\r\n\r\n", routes-> &custom404Routes);
         assert(custom.startsWith("HTTP/1.1 404 Not Found\r\n"), "a");
         assert(custom.endsWith("\r\n\r\nnothing at /nowhere"), "b");
 
         let routed = roundTrip("GET /hello HTTP/1.1\r\n\r\n", routes-> &custom404Routes);
-        assert(routed.endsWith("\r\n\r\nhello"), "c"); // a route outranks the 404 handler
+        assert(routed.endsWith("\r\n\r\nhello"), "c"); // a route outranks the error handler
 
         let wrongMethod = roundTrip("DELETE /hello HTTP/1.1\r\n\r\n", routes-> &custom404Routes);
         assert(wrongMethod.startsWith("HTTP/1.1 405 "), "d"); // the 404 handler is not called on a 405
@@ -298,6 +318,86 @@ __test custom404 {
         let reset = roundTrip("GET /nowhere HTTP/1.1\r\n\r\n", routes-> &reset404Routes);
         assert(reset.startsWith("HTTP/1.1 404 Not Found\r\n"), "e");
         assert(reset.endsWith("\r\n\r\n"), "f");
+
+        let refused = roundTrip("DELETE /hello HTTP/1.1\r\n\r\n", routes-> &custom405Routes);
+        assert(refused.startsWith("HTTP/1.1 405 Method Not Allowed\r\n"), "g");
+        assert(contains(refused, "\r\nAllow: GET\r\n"), "h"); // the Allow header is kept
+        assert(refused.endsWith("\r\n\r\nrefused"), "i");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+fn secretRoutes(dmut server: &HttpServer) {
+    server:.route(Path("/secret"), &?onSecret);
+}
+
+__test throwingRuntimeRoute {
+    {
+        let refused = roundTrip("GET /secret HTTP/1.0\r\n\r\n", routes-> &secretRoutes);
+        assert(refused.startsWith("HTTP/1.0 403 Forbidden\r\n"), "a");
+        assert(refused.endsWith("\r\n\r\nwho are you?"), "b");
+
+        let allowed = roundTrip("GET /secret HTTP/1.1\r\nUser-Agent: curl\r\n\r\n", routes-> &secretRoutes);
+        assert(allowed.endsWith("\r\n\r\nsecret"), "c");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+// what the signal slots saw, one line per signal
+lazy dmut __SIGNALS__: &StringStream = copy StringStream();
+
+fn onRequestSlot(ref rqt: HttpRequest) {
+    atomic __SIGNALS__ { __SIGNALS__:.write("request ", rqt.url.toStr(), "\n"); }
+}
+
+fn onAnswerSlot(ref rqt: HttpRequest, code: HttpResponseCode) {
+    let value: u16 = code;
+    atomic __SIGNALS__ { __SIGNALS__:.write("answer ", rqt.url.toStr(), " ", value.to!{[c8]} (), "\n"); }
+}
+
+fn onErrorSlot(ref rqt: HttpRequest, err: &HttpError) {
+    let value: u16 = err.code;
+    atomic __SIGNALS__ { __SIGNALS__:.write("error ", rqt.url.toStr(), " ", value.to!{[c8]} (), " ", err.internalMessage, "\n"); }
+}
+
+fn onConnectionErrorSlot(err: &Exception) {
+    let kind = if let e: &HttpError = err {
+        let value: u16 = e.code;
+        "unreadable " ~ value.to!{[c8]} ()
+    } else { "other" };
+
+    atomic __SIGNALS__ { __SIGNALS__:.write(kind, "\n"); }
+}
+
+fn signalRoutes(dmut server: &HttpServer) {
+    defaultRoutes(alias server);
+    secretRoutes(alias server);
+    server:.connectOnRequest(&onRequestSlot);
+    server:.connectOnRequest(&onRequestSlot); // connected once
+    server:.connectOnAnswer(&onAnswerSlot);
+    server:.connectOnError(&onErrorSlot);
+    server:.connectOnConnectionError(&onConnectionErrorSlot);
+}
+
+__test signals {
+    {
+        let dmut server = startOnLoopback(routes-> &signalRoutes, nbThreads-> 1u32);
+        exchange(server.port, "GET /hello HTTP/1.1\r\n\r\n");
+        exchange(server.port, "GET /nowhere HTTP/1.1\r\n\r\n");
+        exchange(server.port, "DELETE /hello HTTP/1.1\r\n\r\n");
+        exchange(server.port, "GET /secret HTTP/1.1\r\n\r\n");
+        exchange(server.port, "garbage\r\n\r\n"); // never read, so only a connection error
+        server:.kill();
+        server:.join();
+
+        let seen = atomic __SIGNALS__ { __SIGNALS__[] };
+        assert(seen == "request /hello\nanswer /hello 200\n"
+                       ~ "request /nowhere\nerror /nowhere 404 \n"
+                       ~ "request /hello\nerror /hello 405 \n"
+                       ~ "request /secret\nerror /secret 403 who are you?\n"
+                       ~ "unreadable 400\n", seen);
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -322,6 +422,7 @@ __test refusalsAreAnswered { // a request refused while being read is answered i
     {
         assert(roundTrip("GET /hello HTTP/1.1\r\nContent-Length: x\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n"), "a");
         assert(roundTrip("GET /hello HTTP/1.0\r\nHost: 127.0.0.1:x\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request\r\n"), "b");
+        assert(roundTrip("GET /hello HTTP/1.1\r\nHost: localhost:8080\r\n\r\n").startsWith("HTTP/1.1 200 OK\r\n"), "c");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
