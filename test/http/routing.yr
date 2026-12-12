@@ -5,6 +5,7 @@ use std::conv;
 use std::fs;
 use std::io;
 use std::net;
+use std::time;
 
 use heimdall::http;
 
@@ -57,11 +58,12 @@ fn changeItem(rqt: HttpRequest, id: u32)-> [c8] {
 }
 
 #[route ("/forbidden/{id}", group-> "routing")]
-fn forbidden(id: u32)-> [c8]
-    throws HttpError
-{
-    if id == 0u32 { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "not this one"); }
-    "allowed"
+fn forbidden(id: u32)-> ([c8] throws HttpError)? {
+    if id == 0u32 {
+        return HttpError::refusal!{[c8]} (copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "not this one"));
+    }
+
+    ("allowed")?
 }
 
 #[route ("/", group-> "routing")]
@@ -72,6 +74,27 @@ fn root()-> HttpResponse {
 #[route ("/users/{id}", group-> "other")]
 fn otherUser(id: [c8])-> [c8] {
     "other user " ~ id
+}
+
+#[route ("/async", group-> "async")]
+async asyncRoot()-> [c8] {
+    await;
+    "async root"
+}
+
+#[route ("/async/users/{id}", group-> "async")]
+async asyncUser(id: u64, rqt: HttpRequest)-> HttpResponse {
+    await delay(millis(1u64));
+    HttpResponse(HttpResponseCode::CREATED, body-> "user " ~ id.to!{[c8]} () ~ " with " ~ rqt.header.userAgent)
+}
+
+#[route ("/async/forbidden/{id}", group-> "async")]
+async asyncForbidden(id: u32)-> HttpAnswer {
+    if id == 0u32 {
+        return refuse(HttpResponseCode::FORBIDDEN, msg-> "not this one");
+    }
+
+    (HttpResponse(HttpResponseCode::OK, body-> "allowed"))?
 }
 
 /**
@@ -223,6 +246,33 @@ __test runtimeRoutesArePatterns {
 
         server:.kill();
         server:.join();
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test asyncRoutes {
+    {
+        assert(get("/async", group-> "async").endsWith("\r\n\r\nasync root"), "a");
+
+        let user = ask("GET /async/users/7 HTTP/1.1\r\nUser-Agent: curl\r\n\r\n", group-> "async");
+        assert(user.startsWith("HTTP/1.1 201 Created\r\n"), "b");
+        assert(user.endsWith("\r\n\r\nuser 7 with curl"), "c");
+
+        let unbound = get("/async/users/seven", group-> "async");
+        assert(unbound.startsWith("HTTP/1.1 400 Bad Request\r\n"), "d");
+        assert(unbound.endsWith("\r\n\r\ninvalid value for parameter id: seven"), "e");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test asyncRoutesRefuse {
+    {
+        let refused = get("/async/forbidden/0", group-> "async");
+        assert(refused.startsWith("HTTP/1.1 403 Forbidden\r\n"), "a");
+        assert(refused.endsWith("\r\n\r\nnot this one"), "b");
+        assert(get("/async/forbidden/1", group-> "async").endsWith("\r\n\r\nallowed"), "c");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }

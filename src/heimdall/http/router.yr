@@ -46,7 +46,7 @@ pub class Router {
      * Remove every route matching the same paths as `pattern`
      * */
     pub fn remove(mut self, pattern: [c8]) {
-        let removed = Route(pattern, 0u32, &?Router::noHandler);
+        let removed = Route(pattern, 0u32, &Router::noHandler);
         let mut kept: [Route] = [];
         for r in self._routes {
             if !r.samePattern(removed) { kept = kept ~ [r]; }
@@ -131,9 +131,7 @@ pub mod Router {
     /**
      * The handler of a route answering nothing, refusing every request with a 404
      * */
-    pub fn noHandler(_: request::HttpRequest)-> response::HttpResponse
-        throws errors::HttpError
-    {
-        throw errors::HttpError::common(HttpResponseCode::NOT_FOUND);
+    pub async noHandler(_: request::HttpRequest)-> response::HttpAnswer {
+        errors::HttpError::refuse(HttpResponseCode::NOT_FOUND)
     }
 }

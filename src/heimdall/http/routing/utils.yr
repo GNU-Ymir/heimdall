@@ -54,9 +54,19 @@ def isRequest {T} = cte (template!{T}{U of request::HttpRequest});
 def isValue {T} = cte (template!{T}{U of [c8]} || template!{T}{U of bool} || isIntegral!{T} || isFloating!{T});
 
 /**
- * True if a route can return a value of type `T`
+ * True if `F` is an async
  */
-pub def isAnswer {T} = cte (template!{T}{U of response::HttpResponse} || template!{T}{U of [c8]});
+pub def isAsync {fn F} = cte (__pragma!function_infos (F).kind == "async");
+
+/**
+ * True if a route can answer with a value of type `T`: an `HttpResponse` or a `[c8]`, or an option of
+ * them holding the `HttpError` refusing the request
+ */
+pub def isAnswer {T} = cte (isPlainAnswer!{T} || isRefusable!{T});
+
+def isPlainAnswer {T} = cte (template!{T}{U of response::HttpResponse} || template!{T}{U of [c8]});
+
+def isRefusable {T} = cte (template!{T}{U of response::HttpAnswer} || template!{T}{U of ([c8] throws errors::HttpError)?});
 
 /*!
  * ====================================================================================================
@@ -67,52 +77,32 @@ pub def isAnswer {T} = cte (template!{T}{U of response::HttpResponse} || templat
  */
 
 /**
- * Call `F` with the parameters bound from `rqt`, and answer with what it returns
+ * Call `F` with the parameters bound from `rqt`, awaiting it if it is an async, and answer with what it returns
  * @returns: the response, or an `HttpError`: a 400 naming a parameter that cannot be bound, or the
- *           error thrown by `F`
+ *           error `F` returns
  * */
-pub fn invoke {fn F} (rqt: request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)? {
-    (call!{F} (rqt))?
-}
-
-/**
- * Call `F` with the parameters bound from `rqt`
- * */
-pub fn if (__pragma!parameter_infos (F).len == 0us && !__pragma!function_infos (F).isThrowing) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse {
+pub async if (__pragma!parameter_infos (F).len == 0us) call {fn F} (rqt: request::HttpRequest)-> response::HttpAnswer {
     let _ = rqt;
-    answer(F ())
+    cte if (isAsync!{F}) {
+        reply(await F ())
+    } else {
+        reply(F ())
+    }
 }
 
-pub fn if (__pragma!parameter_infos (F).len == 0us && __pragma!function_infos (F).isThrowing) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse
-    throws errors::HttpError
-{
-    cte assert (throwsHttpErrors!{typeof ((F ())?)}, __pragma!function_infos (F).name ~ ROUTE_THROWS);
-    let _ = rqt;
-    answer(F ())
-}
-
-pub fn if (__pragma!parameter_infos (F).len != 0us) call {fn F} (rqt: request::HttpRequest)-> response::HttpResponse
-    throws errors::HttpError
-{
+pub async if (__pragma!parameter_infos (F).len != 0us) call {fn F} (rqt: request::HttpRequest)-> response::HttpAnswer {
     let mut unbound = "";
     let args = collect!{F, 1us} (rqt, ref unbound, (bind!{F, 0us} (rqt, ref unbound),));
     if unbound != "" {
-        throw copy errors::HttpError(HttpResponseCode::BAD_REQUEST, msg-> unbound);
+        return errors::HttpError::refuse(HttpResponseCode::BAD_REQUEST, msg-> unbound);
     }
 
-    cte if (__pragma!function_infos (F).isThrowing) {
-        cte assert (throwsHttpErrors!{typeof ((F (expand args))?)}, __pragma!function_infos (F).name ~ ROUTE_THROWS);
+    cte if (isAsync!{F}) {
+        reply(await F (expand args))
+    } else {
+        reply(F (expand args))
     }
-
-    answer(F (expand args))
 }
-
-def ROUTE_THROWS = " throws an exception that is not an HttpError, where a route throws nothing but HttpErrors";
-
-/**
- * True if the option `O`, holding the result of a call, holds nothing but `HttpError`s
- * */
-def throwsHttpErrors {O} = cte (template!{O}{U of (R throws errors::HttpError)?, R});
 
 /**
  * Add to `args` the parameters of `F` from the `N`th one
@@ -169,6 +159,20 @@ pub fn convert {T} (value: [c8])-> (T)? {
         }
     } else {
         (to!{T} (value))?
+    }
+}
+
+/**
+ * The response to a value a route answers with, or the error it holds
+ * */
+pub fn reply {T} (value: T)-> response::HttpAnswer {
+    cte if (isRefusable!{T}) {
+        match value {
+            Ok(v) => reply(v)
+            Err(err: &errors::HttpError) => errors::HttpError::refusal!{response::HttpResponse} (err)
+        }
+    } else {
+        (answer(value))?
     }
 }
 
