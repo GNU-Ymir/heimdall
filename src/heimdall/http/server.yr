@@ -8,60 +8,40 @@ in server;
 
 mod ::utils;
 
-use core::concurrency;
-
-use etc::c::{files, poll};
-
 use std::{net, net::tcp};
 use std::concurrency;
 use std::fs;
 
 /**
- * Multi threaded http server, managing client request using a task pool
+ * Http server, serving each connection as an async on a task pool
  * */
 pub class HttpServer {
 
     /*!
      * ====================================================================================================
      * ====================================================================================================
-     * ==================================          TCP POLLING          ===================================
+     * ==================================          CONNECTIONS          ===================================
      * ====================================================================================================
      * ====================================================================================================
      */
 
-    // True iif the system is running
-    let mut _isRunning: bool = false;
-
-    // The epoll list for message passing
-    let mut _epoll_fd: i32 = 0;
-
     // The listening address
     let _addr: SockAddr;
 
-    // The listener thread
-    let dmut _pollingTh: (future-> void)? = none;
+    // The number of workers of the task pool
+    let _nbThreads: u32;
+
+    // The task pool serving the connections, from `start` until the server is disposed
+    let dmut _pool: (&TaskPool)? = none;
+
+    // The thread ids of the workers of the task pool
+    let mut _workers: [usize] = [];
 
     // The tcp listener of the server
     let dmut _listener: (&TcpListener)? = none;
 
-    // The number of threads to spawn in the task pool
-    let _nbJobThreads: u32;
-
-    // The list of worker threads
-    let dmut _jobThreads: [usize => (future-> void)] = copy [];
-
-    // The list of jobs
-    let dmut _jobs: &MailBox!{dmut &TcpStream} = copy MailBox!{dmut &TcpStream} ();
-
-    // Pipe used to trigger polling loop
-    let dmut _triggerI: (&IPipe)? = none;
-    let dmut _triggerO: (&OPipe)? = none;
-
-    // The semaphore used to trigger the workers
-    let dmut _ready: &Semaphore = copy Semaphore();
-
-    // The semaphore used
-    let dmut _waitTask: &Semaphore = copy Semaphore();
+    // The async accepting the connections, completed once the listener is closed
+    let dmut _accepting: (&TaskHandle!{void})? = none;
 
     /*!
      * ====================================================================================================
@@ -107,7 +87,7 @@ pub class HttpServer {
 
     /**
      * @params:
-     *    - nbThreads: the number of worker thread in the task pool
+     *    - nbThreads: the number of workers of the task pool
      *    - group: the group of the `#[route]` tags whose routes the server answers
      * @info: if nbThreads == 0, sets the number of cores available on the host machine
      * */
@@ -119,22 +99,16 @@ pub class HttpServer {
     /**
      * @params:
      *    - addr: the addresses accepted by the tcp listener
-     *    - nbThreads: the number of worker thread in the task pool
+     *    - nbThreads: the number of workers of the task pool
      *    - group: the group of the `#[route]` tags whose routes the server answers
      * @info: if nbThreads == 0, sets the number of cores available on the host machine
      */
     pub self (addr: SockAddr, nbThreads: u32 = 0, group: [c8] = "")
         with _addr = addr
-        , _nbJobThreads = (if (nbThreads == 0) { etc::runtime::threads::_yrt_get_nprocs() } else { nbThreads + 1 })
+        , _nbThreads = (if (nbThreads == 0) { etc::runtime::threads::_yrt_get_nprocs() } else { nbThreads })
     {
         for r in router::Router::tagged(group) {
             self._router:.add(r);
-        }
-
-        let dmut pipes: [i32 ; 2] = [0, 0];
-        if (files::pipe(pipes.ptr) == 0) {
-            self._triggerI = (copy IPipe(pipe-> pipes[0]))?;
-            self._triggerO = (copy OPipe(pipe-> pipes[1]))?;
         }
     }
 
@@ -159,12 +133,12 @@ pub class HttpServer {
      *
      * use heimdall::http;
      *
-     * fn onAdd(rqt: HttpRequest)-> HttpResponse {
+     * async onAdd(rqt: HttpRequest)-> HttpResponse {
      *    println("/add route: ", rqt);
      *    HttpResponse(HttpResponseCode::CREATED)
      * }
      *
-     * fn onGet(rqt: HttpRequest)-> HttpResponse {
+     * async onGet(rqt: HttpRequest)-> HttpResponse {
      *    println("/get route: ", rqt);
      *    HttpResponse(HttpResponseCode::OK)
      * }
@@ -174,32 +148,81 @@ pub class HttpServer {
      * server:.route(Path("/add"), &onAdd, method-> HttpRequestKind::POST | HttpRequestKind::GET);
      * ```
      * */
-    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> response::HttpResponse, method: u32 = header::HttpRequestKind::GET) {
-        let answer = copy |rqt: request::HttpRequest|-> (response::HttpResponse throws errors::HttpError)? => (handler(rqt))?;
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> (async-> response::HttpResponse), method: u32 = header::HttpRequestKind::GET) {
+        let answer = copy async |rqt: request::HttpRequest|-> response::HttpAnswer => (await handler(rqt))?;
         self._router:.set(router::route::Route(path.toStr(), method, answer));
     }
 
     /**
-     * Set a route whose handler can throw, the `HttpError` it returns being answered as the error of a `#[route]` function
+     * Set a route whose handler can refuse a request, the `HttpError` it completes with being answered as the error of a `#[route]` function
      * @example:
      * ```
      * use std::fs;
      *
      * use heimdall::http;
      *
-     * fn onSecret(rqt: HttpRequest)-> HttpResponse
-     *     throws HttpError
-     * {
-     *    if rqt.header.userAgent == "" { throw copy HttpError(HttpResponseCode::FORBIDDEN, msg-> "who are you?"); }
-     *    HttpResponse(HttpResponseCode::OK, body-> "secret")
+     * async onSecret(rqt: HttpRequest)-> HttpAnswer {
+     *    if rqt.header.userAgent == "" {
+     *        return refuse(HttpResponseCode::FORBIDDEN, msg-> "who are you?");
+     *    }
+     *
+     *    (HttpResponse(HttpResponseCode::OK, body-> "secret"))?
      * }
      *
      * let dmut server = copy HttpServer();
-     * server:.route(Path("/secret"), &?onSecret);
+     * server:.route(Path("/secret"), &onSecret);
      * ```
      * */
-    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> (response::HttpResponse throws errors::HttpError)?, method: u32 = header::HttpRequestKind::GET) {
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> (async-> response::HttpAnswer), method: u32 = header::HttpRequestKind::GET) {
         self._router:.set(router::route::Route(path.toStr(), method, handler));
+    }
+
+    /**
+     * Set a route answered by a plain function, run as an async by a worker of the task pool
+     * @warning: the function holds its worker until it returns, an async route is to be preferred to one that waits
+     * @example:
+     * ```
+     * use std::fs;
+     *
+     * use heimdall::http;
+     *
+     * fn onGet(_: HttpRequest)-> HttpResponse {
+     *    HttpResponse(HttpResponseCode::OK)
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.route(Path("/get"), &onGet);
+     * ```
+     * */
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> response::HttpResponse, method: u32 = header::HttpRequestKind::GET) {
+        let answer = copy async |rqt: request::HttpRequest|-> response::HttpAnswer => (handler(rqt))?;
+        self._router:.set(router::route::Route(path.toStr(), method, answer));
+    }
+
+    /**
+     * Set a route answered by a plain function that can refuse a request, the `HttpError` it returns being answered as the error of a `#[route]` function
+     * @warning: the function holds its worker until it returns, an async route is to be preferred to one that waits
+     * @example:
+     * ```
+     * use std::fs;
+     *
+     * use heimdall::http;
+     *
+     * fn onSecret(rqt: HttpRequest)-> HttpAnswer {
+     *    if rqt.header.userAgent == "" {
+     *        return refuse(HttpResponseCode::FORBIDDEN, msg-> "who are you?");
+     *    }
+     *
+     *    (HttpResponse(HttpResponseCode::OK, body-> "secret"))?
+     * }
+     *
+     * let dmut server = copy HttpServer();
+     * server:.route(Path("/secret"), &onSecret);
+     * ```
+     * */
+    pub fn route(mut self, path: Path, handler: dg (request::HttpRequest)-> response::HttpAnswer, method: u32 = header::HttpRequestKind::GET) {
+        let answer = copy async |rqt: request::HttpRequest|-> response::HttpAnswer => handler(rqt);
+        self._router:.set(router::route::Route(path.toStr(), method, answer));
     }
 
     /**
@@ -262,7 +285,7 @@ pub class HttpServer {
 
     /**
      * Call `slot` with every request the server reads, before it is routed
-     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @warning: the slots are called by the workers of the task pool, concurrently, and are to be connected before `start`
      * @example:
      * ```
      * use std::io;
@@ -287,7 +310,7 @@ pub class HttpServer {
 
     /**
      * Call `slot` with every request answered by a route, and the code of its response
-     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @warning: the slots are called by the workers of the task pool, concurrently, and are to be connected before `start`
      * @example:
      * ```
      * use std::io;
@@ -313,7 +336,7 @@ pub class HttpServer {
     /**
      * Call `slot` with every routed request refused by an error (404, 405, a parameter that cannot
      * be bound, an error thrown by a route), and that error
-     * @warning: the slots are called by the worker threads, concurrently, and are to be connected before `start`
+     * @warning: the slots are called by the workers of the task pool, concurrently, and are to be connected before `start`
      * @example:
      * ```
      * use std::io;
@@ -341,7 +364,7 @@ pub class HttpServer {
      * cannot be accepted (`TcpError`), a request that cannot be read (`HttpError`, answered with its
      * code), a response that cannot be sent (`TcpError`, of code `SOCKET_CLOSED` when the client
      * left before it, as a browser closing a connection it opened ahead of time)
-     * @warning: the slots are called by the polling and worker threads, concurrently, and are to be connected before `start`
+     * @warning: the slots are called by the workers of the task pool, concurrently, and are to be connected before `start`
      * @example:
      * ```
      * use std::io;
@@ -389,18 +412,21 @@ pub class HttpServer {
      */
 
     /**
-     * Start the http server
+     * Start the http server: open its listener, and accept its connections on its task pool
      * */
     pub fn start(mut self)
         throws errors::HttpError
     {
-        if self._isRunning { return; }
+        if self._accepting.hasValue { return; }
 
-        self:.configureEpoll();
-        let th = spawn { self:.pollMain(); };
+        let dmut lst = copy TcpListener(self._addr, backlog-> 1024u32);
+        let dmut pool = copy TaskPool(nbThreads-> self._nbThreads);
+        self._workers = utils::workerThreads(alias pool, self._nbThreads);
+        self._listener = (alias lst)?;
+        self._pool = (alias pool)?;
 
-        self._pollingTh = (th)?;
-        self._ready:.wait();
+        let dmut accepting = pool:.submit(self.accept(alias lst, alias pool));
+        self._accepting = (alias accepting)?;
     } catch {
         e => {
             throw copy errors::HttpError(HttpResponseCode::INTERNAL_SERVER_ERROR, internalMessage-> std::conv::to!{[c8]} (e));
@@ -408,21 +434,21 @@ pub class HttpServer {
     }
 
     /**
-     * Wait for the http server to stop
-     * @warning: this function returns immediately if used inside a job function
+     * Wait for the http server to be killed, then for the connections it accepted to be answered
+     * @warning: this function returns immediately if used inside a route
      * */
     pub fn join(mut self) {
         if self.isWorkerThread() return;
 
-        if let Ok(h) = self._pollingTh {
-            h.value;
+        if let Ok(dmut h) = alias self._accepting {
+            h:.wait();
         }
 
         self:.dispose();
     }
 
     /**
-     * Kill the http server
+     * Kill the http server: close its listener, the connections it accepted still being answered
      * @example:
      * ```
      * use std::fs;
@@ -432,7 +458,7 @@ pub class HttpServer {
      * // a lazy global is how a mutable value is shared between a route and the main function
      * lazy dmut __GLOBAL_SERVER__: [u32 => &HttpServer] = copy [];
      *
-     * fn quit(_: HttpRequest)-> HttpResponse {
+     * async quit(_: HttpRequest)-> HttpResponse {
      *     if let Ok(dmut g) = alias __GLOBAL_SERVER__[0u32] {
      *        g:.kill(); // Kill the server
      *     }
@@ -455,157 +481,43 @@ pub class HttpServer {
      * ```
      * */
     pub fn kill(mut self) {
-        self:.triggerExit();
+        if let Ok(dmut l) = alias self._listener {
+            l:.dispose();
+        }
     }
 
     /**
-     * Dispose the http server
+     * Kill the http server, wait for the connections it accepted to be answered, and stop its task pool
      * */
     fn dispose(mut self) {
+        if self.isWorkerThread() return;
+
         self:.kill();
-        self:.waitAllCompletes();
-        if let Ok(l) = self._listener {
-            etc::c::files::close(l.getHandle());
+        if let Ok(dmut h) = alias self._accepting {
+            h:.wait();
         }
 
+        if let Ok(dmut p) = alias self._pool {
+            p:.join();
+            p:.dispose();
+        }
+
+        self._accepting = none;
+        self._pool = none;
         self._listener = none;
-
-        if self._epoll_fd != 0 {
-            etc::c::files::close(self._epoll_fd);
-            self._epoll_fd = 0;
-        }
-    }
-
-    /*!
-     * ====================================================================================================
-     * ====================================================================================================
-     * ====================================          POLLING          =====================================
-     * ====================================================================================================
-     * ====================================================================================================
-     */
-
-    /**
-     * Configure the polling descriptor
-     * */
-    fn configureEpoll(mut self)
-        throws TcpError
-    {
-        self._epoll_fd = epoll_create1(0);
-        let dmut lst = copy TcpListener(self._addr);
-        self._listener = (alias lst)?;
-
-        if let Ok(dmut i) = alias self._triggerI {
-            i:.setNonBlocking();
-
-            let mut event = epoll_event();
-            event.events = EPOLLIN | EPOLLHUP;
-            event.data.fd = i.getHandle();
-            epoll_ctl(self._epoll_fd, EPOLL_CTL_ADD, event.data.fd, &event);
-
-            event.data.fd = lst.getHandle();
-            epoll_ctl(self._epoll_fd, EPOLL_CTL_ADD, event.data.fd, &event);
-        }
+        self._workers = [];
     }
 
     /**
-     * Main function of the polling thread
+     * @returns: true if the calling thread is a worker of the task pool of the server
      * */
-    fn pollMain(mut self) {
-        self._isRunning = true;
-        self._ready:.post();
-
-        while self._isRunning {
-            let mut event = epoll_event();
-            let event_count = epoll_wait(self._epoll_fd, &event, 1, -1);
-            if event_count > 0 {
-                if let Ok(dmut l) = alias self._listener && l.getHandle() == event.data.fd {
-                    {
-                        let dmut stream = l:.acceptBlocking();
-                        self:.submitJob(alias stream);
-                    } catch {
-                        err => { self.emitConnectionError(err); }
-                    }
-                } else if let Ok(dmut i) = alias self._triggerI && i.getHandle() == event.data.fd {
-                    if let Ok(1) = i:.readBlocking!u8()? {
-                        self._isRunning = false;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-
-    /*!
-     * ====================================================================================================
-     * ====================================================================================================
-     * ====================================          WORKERS          =====================================
-     * ====================================================================================================
-     * ====================================================================================================
-     */
-
-    /**
-     * Submit a new job
-     * */
-    fn submitJob(mut self, dmut sock: &TcpStream) {
-        self._jobs:.send(alias sock);
-
-        if self._jobThreads.len != self._nbJobThreads {
-            let nb: u32 = cast!u32(self._jobThreads.len);
-            for _ in nb .. self._nbJobThreads {
-                let f = spawn self:.workerJobThread();
-                self._ready:.wait();
-
-                atomic self._jobs {
-                    self._jobThreads[f.tid] = f;
-                }
-            }
+    fn isWorkerThread(self)-> bool {
+        let s = etc::runtime::threads::_yrt_thread_self_id();
+        for w in self._workers {
+            if w == s { return true; }
         }
 
-        self._waitTask:.post();
-
-    }
-
-    /**
-     * Main function of the worker thread
-     * */
-    fn workerJobThread(mut self) {
-        self._ready:.post();
-
-        loop {
-            self._waitTask:.wait();
-            if (!self._isRunning) break;
-
-            if let Ok(dmut sock) = alias self._jobs:.receive() {
-                let resp = {
-                    let mut rqt = request::HttpRequest(alias sock);
-                    self.dispatch(ref rqt)
-                } catch {
-                    err => {
-                        self.emitConnectionError(err);
-                        let mut resp = response::HttpResponse(err);
-                        resp.header.version = header::HttpVersion::V1_1;
-                        resp
-                    }
-                };
-
-                {
-                    resp.send(alias sock);
-                } catch {
-                    err => { self.emitConnectionError(err); }
-                }
-
-                sock:.dispose();
-            }
-        }
-
-        while let Ok(dmut sock) = alias self._jobs:.receive() {
-            sock:.dispose();
-        }
-
-        atomic self._jobs {
-            self._jobThreads:.remove(etc::runtime::threads::_yrt_thread_self_id());
-        }
+        false
     }
 
     /*!
@@ -617,36 +529,72 @@ pub class HttpServer {
      */
 
     /**
-     * The response of the route matching `rqt`, or of the error refusing it
+     * Accept the connections of `lst` until it is closed, each one served by an async of `pool`
      * */
-    fn dispatch(self, ref mut rqt: request::HttpRequest)-> response::HttpResponse {
-        self.emitRequest(rqt);
-
-        let parts = router::utils::splitPath(rqt.url.toStr());
-        if let Ok((route, params)) = self._router.find(parts, rqt.method) {
-            rqt:.setPathParameters(params);
-            match route.handler(rqt) {
-                Ok(resp) => {
-                    self.emitAnswer(rqt, resp.code);
-                    resp
-                }
-                Err(err: &errors::HttpError) => self.refuse(rqt, err)
+    async accept(self, dmut lst: &TcpListener, dmut pool: &TaskPool) {
+        loop {
+            let dmut client = alias (await lst:.accept());
+            if let Ok(dmut c) = alias client {
+                pool:.submit(self.session(alias c));
+            } else if !lst.isOpen() {
+                break;
+            } else if let Err(err: &Exception) = client {
+                self.emitConnectionError(err);
             }
-        } else if let Ok(allowed) = self._router.allowed(parts) {
-            self.refuse(rqt, errors::HttpError::common(HttpResponseCode::METHOD_NOT_ALLOWED))
-                .withHeader("Allow", utils::methodNames(allowed))
-        } else {
-            self.refuse(rqt, errors::HttpError::common(HttpResponseCode::NOT_FOUND))
         }
     }
 
     /**
-     * The response refusing `rqt` with `err`, built by the error handler of its code if there is one
+     * Read a request from `sock`, answer it, then close the connection
+     * */
+    async session(self, dmut sock: &TcpStream) {
+        let read = await request::HttpRequest::receive(alias sock);
+        let resp = if let Err(err: &errors::HttpError) = read {
+            self.unreadable(err)
+        } else {
+            let mut rqt = read ?? request::HttpRequest();
+            await self.dispatch(alias rqt)
+        };
+
+        if let Err(err: &Exception) = await resp.send(alias sock) {
+            self.emitConnectionError(err);
+        }
+
+        sock:.dispose();
+    }
+
+    /**
+     * The response of the route matching `rqt`, or of the error refusing it
+     * */
+    async dispatch(self, mut rqt: request::HttpRequest)-> response::HttpResponse {
+        self.emitRequest(rqt);
+
+        let mut routed = alias rqt;
+        let parts = router::utils::splitPath(routed.target);
+        if let Ok((route, params)) = self._router.find(parts, routed.method) {
+            routed:.setPathParameters(params);
+            match await route.handler(routed) {
+                Ok(resp) => {
+                    self.emitAnswer(routed, resp.code);
+                    resp
+                }
+                Err(err: &errors::HttpError) => self.refuse(routed, err)
+            }
+        } else if let Ok(allowed) = self._router.allowed(parts) {
+            self.refuse(routed, errors::HttpError::common(HttpResponseCode::METHOD_NOT_ALLOWED).withHeader("Allow", utils::methodNames(allowed)))
+        } else {
+            self.refuse(routed, errors::HttpError::common(HttpResponseCode::NOT_FOUND))
+        }
+    }
+
+    /**
+     * The response refusing `rqt` with `err`, built by the error handler of its code if there is one, with
+     * the headers of `err` it does not set
      * */
     fn refuse(self, rqt: request::HttpRequest, err: &errors::HttpError)-> response::HttpResponse {
         self.emitError(rqt, err);
         if let Ok(handler) = self._errorHandlers[err.code] {
-            return handler(rqt, err);
+            return handler(rqt, err).withDefaultHeaders(err.headers);
         }
 
         let mut ret = response::HttpResponse(err);
@@ -654,63 +602,15 @@ pub class HttpServer {
         ret
     }
 
-    /*!
-     * ====================================================================================================
-     * ====================================================================================================
-     * ===================================          DISPOSING          ====================================
-     * ====================================================================================================
-     * ====================================================================================================
-     */
-
     /**
-     * Wait for all worker threads to join
-     * @warning: discard submitted jobs that have not yet started
+     * The response refusing a request that cannot be read with `err`, in HTTP/1.1
      * */
-    fn waitAllCompletes(mut self) {
-        if (self.isWorkerThread()) return;
-
-        if self._isRunning { self:.triggerExit(); }
-        if let Ok(dmut t) = self._pollingTh {
-            t.value; // wait polling threads
-        };
-
-        self._jobs:.clear();
-        loop {
-            let nbJobs = atomic self._jobs {
-                self._jobThreads.len
-            };
-
-            if (nbJobs != 0) {
-                self._waitTask:.post();
-            } else break;
-        }
+    fn unreadable(self, err: &errors::HttpError)-> response::HttpResponse {
+        self.emitConnectionError(err);
+        let mut ret = response::HttpResponse(err);
+        ret.header.version = header::HttpVersion::V1_1;
+        ret
     }
-
-    /**
-     * Trigger exit signal for polling loop
-     * */
-    fn triggerExit(mut self) {
-        if let Ok(dmut o) = alias self._triggerO {
-            o:.writeBlocking(1u8)?;
-        }
-    }
-
-    /**
-     * @returns: true if the disposing thread is a working thread spawned by the system
-     * */
-    fn isWorkerThread(self)-> bool {
-        let s = etc::runtime::threads::_yrt_thread_self_id();
-        if let Ok(t) = (self._pollingTh) && t.tid == s {
-            return true;
-        }
-
-        for _, j in self._jobThreads {
-            if j.tid == s { return true; }
-        }
-
-        false
-    }
-
 
     /*!
      * ====================================================================================================

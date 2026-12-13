@@ -8,6 +8,11 @@ in response;
 
 use std::net::tcp;
 
+/**
+ * The answer of a route: its response, or the HttpError refusing its request
+ * */
+pub def HttpAnswer: (HttpResponse throws errors::HttpError)?;
+
 pub record HttpResponse {
 
     // The return code of the response
@@ -34,11 +39,15 @@ pub record HttpResponse {
     }
 
     /**
-     * The response refusing a request with `err`: its code, and its client message as a body
+     * The response refusing a request with `err`: its code, its client message as a body, and its headers
      * */
     pub self (err: &errors::HttpError)
         with self (err.code, body-> err.clientMessage)
-    {}
+    {
+        for k, v in err.headers {
+            self.header.unmanaged[k] = v;
+        }
+    }
 
     /**
      * @returns: a copy of the response, with the header `key` set to `value`
@@ -55,50 +64,101 @@ pub record HttpResponse {
     }
 
     /**
-     * Send the response through the socket accepting HTTP response
+     * @returns: a copy of the response, with the headers of `headers` it does not set
      * */
-    pub fn send(self, dmut sock: &TcpStream)
-        throws TcpError
-    {
-        match self.header.version {
-            header::HttpVersion::V0_9 => { sock:.sendRawBlocking("HTTP/0.9 "); }
-            header::HttpVersion::V1_0 => { sock:.sendRawBlocking("HTTP/1.0 "); }
-            header::HttpVersion::V1_1 => { sock:.sendRawBlocking("HTTP/1.1 "); }
-            header::HttpVersion::V2_0 => { sock:.sendRawBlocking("HTTP/2 "); }
-            header::HttpVersion::V3_0 => { sock:.sendRawBlocking("HTTP/3 "); }
-            _ => { sock:.sendRawBlocking("HTTP/1.1 "); }
+    pub fn withDefaultHeaders(self, headers: [[c8] => [c8]])-> HttpResponse {
+        let mut ret = HttpResponse(self.code, body-> self.body, contentType-> self.header.contentType);
+        ret.header.version = self.header.version;
+        for k, v in headers {
+            ret.header.unmanaged[k] = v;
         }
 
-        sock:.sendRawBlocking(std::conv::to!{[c8]} (self.code));
-        sock:.sendRawBlocking(" ");
-        sock:.sendRawBlocking(code::utils::message(self.code));
-        sock:.sendRawBlocking("\r\n");
-
-        if self.header.contentType != "" {
-            sock:.sendRawBlocking("Content-Type: ");
-            sock:.sendRawBlocking(self.header.contentType);
-            sock:.sendRawBlocking("\r\n");
+        for k, v in self.header.unmanaged {
+            ret.header.unmanaged[k] = v;
         }
 
-        sock:.sendRawBlocking("Content-Length: ");
-        sock:.sendRawBlocking(std::conv::to!{[c8]} (self.body.len));
-        sock:.sendRawBlocking("\r\n");
-
-        for key, value in self.header.unmanaged {
-            sock:.sendRawBlocking(key);
-            sock:.sendRawBlocking(": ");
-            sock:.sendRawBlocking(value);
-            sock:.sendRawBlocking("\r\n");
-        }
-
-        // The worker thread always disposes the socket right after this response is sent
-        // (see HttpServer::workerJobThread), so keep-alive is not actually supported yet;
-        // advertising anything else makes clients (esp. Firefox) try to reuse a dead
-        // connection and eat a stall+reconnect on every following request.
-        sock:.sendRawBlocking("Connection: close\r\n");
-        sock:.sendRawBlocking("\r\n");
-
-        sock:.sendRawBlocking(self.body);
+        ret
     }
 
+    /**
+     * Send the response through the socket, awaiting the reactor whenever its send buffer is full
+     * @returns: the TcpError of a closed or failing socket
+     * */
+    pub async send(self, dmut sock: &TcpStream)-> void? {
+        await sock:.sendRaw(self.encode())
+    }
+
+    /**
+     * @returns: the bytes sent for the response: its status line, its header and its body
+     * */
+    pub fn encode(self)-> [c8] {
+        let version = match self.header.version {
+            header::HttpVersion::V0_9 => "HTTP/0.9 "
+            header::HttpVersion::V1_0 => "HTTP/1.0 "
+            header::HttpVersion::V2_0 => "HTTP/2 "
+            header::HttpVersion::V3_0 => "HTTP/3 "
+            _ => "HTTP/1.1 "
+        };
+
+        let status: u16 = self.code;
+        let typed = self.header.contentType != "";
+        let mut pieces: [mut [c8]] = copy ["" ; 10us + (if typed { 3us } else { 0us }) + 4us * self.header.unmanaged.len];
+        let mut n = 0us;
+        for piece in [version, std::conv::to!{[c8]} (status), " ", code::utils::message(self.code), "\r\n"] {
+            pieces[n] = piece; n += 1us;
+        }
+
+        if typed {
+            for piece in ["Content-Type: ", self.header.contentType, "\r\n"] { pieces[n] = piece; n += 1us; }
+        }
+
+        for piece in ["Content-Length: ", std::conv::to!{[c8]} (self.body.len), "\r\n"] {
+            pieces[n] = piece; n += 1us;
+        }
+
+        for key, value in self.header.unmanaged {
+            for piece in [key, ": ", value, "\r\n"] { pieces[n] = piece; n += 1us; }
+        }
+
+        // The server closes the connection once the response is sent, keep-alive is not supported (HTTPS-16)
+        for piece in ["Connection: close\r\n\r\n", self.body] { pieces[n] = piece; n += 1us; }
+
+        let mut total = 0us;
+        for piece in pieces { total += piece.len; }
+
+        let dmut out = core::types::array::allocArray!{c8} (total);
+        let mut at = 0us;
+        for piece in pieces {
+            core::types::array::memCopy!{c8} (piece, alias out[at .. $]);
+            at += piece.len;
+        }
+
+        out
+    }
+
+}
+
+@companion
+pub mod HttpResponse {
+
+    /**
+     * @returns: the answer of a route with the header `key` set to `value`, on its response or on the
+     *           error refusing its request
+     * @example:
+     * ```
+     * use heimdall::http;
+     *
+     * fn onLogin(_: HttpRequest)-> HttpAnswer {
+     *     refuse(HttpResponseCode::UNAUTHORIZED).withHeader("WWW-Authenticate", "Basic")
+     * }
+     * ```
+     * */
+    pub fn withHeader(answer: HttpAnswer, key: [c8], value: [c8])-> HttpAnswer {
+        if let Err(err: &errors::HttpError) = answer {
+            return errors::HttpError::refusal!{HttpResponse} (err.withHeader(key, value));
+        }
+
+        let resp = answer ?? HttpResponse(HttpResponseCode::OK);
+        (resp.withHeader(key, value))?
+    }
 }

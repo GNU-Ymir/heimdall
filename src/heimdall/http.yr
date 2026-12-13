@@ -24,7 +24,7 @@ pub def HttpHeader: header::HttpHeader;
 /**
  * Record containing the content of an http request from a client
  * */
-pub def HttpRequest: request::HttpRequest;
+pub use HttpRequest = request::HttpRequest;
 
 
 /**
@@ -32,6 +32,11 @@ pub def HttpRequest: request::HttpRequest;
  * */
 pub def HttpResponse: response::HttpResponse;
 pub def HttpResponseCode: code::HttpResponseCode;
+
+/**
+ * The answer of a route: its response, or the HttpError refusing its request
+ * */
+pub def HttpAnswer: response::HttpAnswer;
 
 /**
  * Http server answering client http requests
@@ -86,4 +91,14 @@ pub def HttpServer: server::HttpServer;
  * Tag declaring a function as the handler of a route
  * */
 pub def route = routing::route;
-pub def HttpError: errors::HttpError;
+pub use HttpError = errors::HttpError;
+
+/**
+ * The option a route answers with to refuse its request
+ * */
+pub def refuse = errors::HttpError::refuse;
+
+/**
+ * The answer of a route with a header set, on its response or on the error refusing its request
+ * */
+pub def withHeader = response::HttpResponse::withHeader;

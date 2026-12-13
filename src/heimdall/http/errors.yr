@@ -24,17 +24,42 @@ pub class HttpError over core::exception::Exception {
     // The message kept for diagnosis (logs, error signal), the client message if none is given
     pub let internalMessage: [c8];
 
+    // The headers of the response refusing the request
+    pub let headers: [[c8] => [c8]];
+
     /**
      * @params:
      *    - code: the code of the response refusing the request
      *    - msg: the message sent to the client
      *    - internalMessage: the message kept for diagnosis, `msg` if empty
+     *    - headers: the headers of the response refusing the request
      * */
-    pub self (code: HttpResponseCode, msg: [c8] = "", internalMessage: [c8] = "")
+    pub self (code: HttpResponseCode, msg: [c8] = "", internalMessage: [c8] = "", headers: [[c8] => [c8]] = copy [])
         with code = code
         , clientMessage = msg
         , internalMessage = (if (internalMessage != "") { internalMessage } else { msg })
+        , headers = headers
     {}
+
+    /**
+     * @returns: a copy of the error, whose response sets the header `key` to `value` too
+     * @example:
+     * ```
+     * use heimdall::http;
+     *
+     * let err = (copy HttpError(HttpResponseCode::UNAUTHORIZED)).withHeader("WWW-Authenticate", "Basic");
+     * assert(err.headers["WWW-Authenticate"] == ("Basic")?);
+     * ```
+     * */
+    pub fn withHeader(self, key: [c8], value: [c8])-> &HttpError {
+        let mut headers: [[c8] => mut [c8]] = copy [];
+        for k, v in self.headers {
+            headers[k] = v;
+        }
+
+        headers[key] = value;
+        copy HttpError(self.code, msg-> self.clientMessage, internalMessage-> self.internalMessage, headers-> headers)
+    }
 
     impl std::stream::Streamable {
         pub over toStream(self, dmut stream: &std::stream::StringStream) {
@@ -66,5 +91,46 @@ pub mod HttpError {
         let err = copy HttpError(code);
         __COMMON_ERRORS__[code] = err;
         err
+    }
+
+    /**
+     * @returns: the option a route answers with to refuse its request with an error of code `code`
+     * @params:
+     *    - code: the code of the response refusing the request
+     *    - msg: the message sent to the client
+     *    - internalMessage: the message kept for diagnosis, `msg` if empty
+     * @example:
+     * ```
+     * use heimdall::http;
+     *
+     * async onLogin(rqt: HttpRequest)-> HttpAnswer {
+     *     let Ok(_) = rqt.header.unmanaged["authorization"] else {
+     *         return refuse(HttpResponseCode::UNAUTHORIZED).withHeader("WWW-Authenticate", "Basic");
+     *     };
+     *
+     *     (HttpResponse(HttpResponseCode::OK))?
+     * }
+     * ```
+     * */
+    pub fn refuse(code: HttpResponseCode, msg: [c8] = "", internalMessage: [c8] = "")-> (response::HttpResponse throws HttpError)? {
+        if msg == "" && internalMessage == "" {
+            return refusal!{response::HttpResponse} (common(code));
+        }
+
+        refusal!{response::HttpResponse} (copy HttpError(code, msg-> msg, internalMessage-> internalMessage))
+    }
+
+    /**
+     * @returns: an option holding `err`, as a route returns the error refusing its request, for a route
+     *           answering with something else than an `HttpResponse` (see `refuse`)
+     * */
+    pub fn refusal {T} (err: &HttpError)-> (T throws HttpError)? {
+        (raise!{T} (err))?
+    }
+
+    fn raise {T} (err: &HttpError)-> T
+        throws HttpError
+    {
+        throw err;
     }
 }

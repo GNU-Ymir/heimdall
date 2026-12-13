@@ -52,19 +52,12 @@ pub fn parse(raw: [c8])-> HttpRequest
     client:.sendRawBlocking(raw);
     client:.dispose();
 
-    accepted:.setRecvTimeout(seconds(5u64));
-    let rqt = {
-        HttpRequest(alias accepted)
-    } catch {
-        err: &HttpError => {
-            accepted:.dispose();
-            throw err;
-        }
-    };
-
+    let read = HttpRequest::receive(alias accepted).run();
     accepted:.dispose();
-
-    rqt
+    match read {
+        Ok(rqt) => rqt
+        Err(err: &HttpError) => throw err;
+    }
 }
 
 /**
@@ -94,17 +87,12 @@ pub fn sent(resp: HttpResponse)-> [c8]
     let dmut client = copy TcpStream::connect(listener.addr);
     let dmut accepted = acceptOnce(alias listener);
 
-    {
-        resp.send(alias accepted);
-    } catch {
-        err: &TcpError => {
-            accepted:.dispose();
-            client:.dispose();
-            throw err;
-        }
-    }
-
+    let sending = resp.send(alias accepted).run();
     accepted:.dispose();
+    if let Err(err: &TcpError) = sending {
+        client:.dispose();
+        throw err;
+    }
 
     let dmut out = copy StringStream();
     client:.setRecvTimeout(seconds(5u64));
