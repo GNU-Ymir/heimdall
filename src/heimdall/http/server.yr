@@ -570,7 +570,7 @@ pub class HttpServer {
         self.emitRequest(rqt);
 
         let mut routed = alias rqt;
-        let parts = router::utils::splitPath(routed.url.toStr());
+        let parts = router::utils::splitPath(routed.target);
         if let Ok((route, params)) = self._router.find(parts, routed.method) {
             routed:.setPathParameters(params);
             match await route.handler(routed) {

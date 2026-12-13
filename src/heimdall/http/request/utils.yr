@@ -1,0 +1,87 @@
+/**
+ * Module containing the functions reading the head of a request without copying it
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in utils;
+
+use std::char;
+
+/**
+ * @returns: true if `name` is `expected`, whatever the case of their letters
+ * */
+pub fn isNamed(name: [c8], expected: [c8])-> bool {
+    if name.len != expected.len { return false; }
+    for i in 0us .. name.len {
+        if toLower(name[i]) != toLower(expected[i]) { return false; }
+    }
+
+    true
+}
+
+/**
+ * @returns: the method named `name` whatever its case, `NONE` if there is none
+ * */
+pub fn methodOf(name: [c8])-> header::HttpRequestKind {
+    let kinds = header::HttpRequestKind::__members__;
+    let names = header::HttpRequestKindNames::__members__;
+    for i in 0us .. names.len {
+        if isNamed(name, names[i]) { return kinds[i]; }
+    }
+
+    header::HttpRequestKind::NONE
+}
+
+/**
+ * @returns: `line` without the spaces it starts and ends with, a slice of it
+ * */
+pub fn trim(line: [c8])-> [c8] {
+    let mut fst = 0us;
+    while fst < line.len && isWhite(line[fst]) { fst += 1us; }
+
+    let mut end = line.len;
+    while end > fst && isWhite(line[end - 1us]) { end -= 1us; }
+
+    line[fst .. end]
+}
+
+/**
+ * @returns: the index of the empty line ending the head of a request in `data`, none if it is not received yet
+ * */
+pub fn headEnd(data: [c8])-> (usize)? {
+    if data.len < 4us { return none; }
+    for i in 0us .. data.len - 3us {
+        if data[i] == '\r' && data[i + 1us] == '\n' && data[i + 2us] == '\r' && data[i + 3us] == '\n' {
+            return (i)?;
+        }
+    }
+
+    none
+}
+
+/**
+ * @returns: the lines of `head`, slices of it without their line breaks
+ * */
+pub fn splitLines(head: [c8])-> [[c8]] {
+    let mut nb = 1us;
+    for i in 1us .. head.len {
+        if head[i - 1us] == '\r' && head[i] == '\n' { nb += 1us; }
+    }
+
+    let mut lines: [mut [c8]] = copy ["" ; nb];
+    let mut k = 0us, mut start = 0us, mut i = 0us;
+    while i + 1us < head.len {
+        if head[i] == '\r' && head[i + 1us] == '\n' {
+            lines[k] = head[start .. i];
+            k += 1us;
+            start = i + 2us;
+            i += 2us;
+        } else {
+            i += 1us;
+        }
+    }
+
+    lines[k] = head[start .. $];
+    lines
+}

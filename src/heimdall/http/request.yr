@@ -6,6 +6,8 @@
 
 in request;
 
+mod ::utils;
+
 use std::{char, net, net::tcp, stream};
 use std::algorithm::searching;
 use std::fs;
@@ -21,13 +23,17 @@ def HEAD_CHUNK = 4096us;
 // the longest head of a request
 def HEAD_LIMIT = std::unit::MemorySize::KB(64);
 
+// the buffer the reads of the calling thread receive into, before their bytes are copied out
+@thread
+lazy __READ_BUFFER__ : [c8] = core::types::array::allocArray!{c8} (HEAD_CHUNK);
+
 pub record HttpRequest {
 
     // The kind of request(set after reading)
     let mut _kind: header::HttpRequestKind = header::HttpRequestKind::NONE;
 
-    // The url being called
-    let mut _url: Path = Path("");
+    // The path of the url being called, without its parameters
+    let mut _url: [c8] = "";
 
     // The parameters passed to the request
     let mut _params: [[c8] => mut[c8]] = copy [];
@@ -86,8 +92,20 @@ pub record HttpRequest {
         self._kind
     }
 
+    /**
+     * @returns: the url being called, without its parameters
+     * */
     @field
     pub fn url(self)-> Path {
+        Path(self._url)
+    }
+
+    /**
+     * @returns: the url being called as it was received, without its parameters
+     * @info: `url` splits it into a `Path` at every call, this one does not
+     * */
+    @field
+    pub fn target(self)-> [c8] {
         self._url
     }
 
@@ -148,21 +166,11 @@ pub record HttpRequest {
         // Parse the http method
         let mut current = line;
         if let Ok(pos) = find(current, ' ') {
-            let meth = copy [toUpper(i) for i in current[0 .. pos]];
-            match meth {
-                header::HttpRequestKindNames::POST => { self._kind = header::HttpRequestKind::POST; }
-                header::HttpRequestKindNames::GET => { self._kind = header::HttpRequestKind::GET; }
-                header::HttpRequestKindNames::HEAD => { self._kind = header::HttpRequestKind::HEAD; }
-                header::HttpRequestKindNames::OPTIONS => { self._kind = header::HttpRequestKind::OPTIONS; }
-                header::HttpRequestKindNames::CONNECT => { self._kind = header::HttpRequestKind::CONNECT; }
-                header::HttpRequestKindNames::TRACE => { self._kind = header::HttpRequestKind::TRACE; }
-                header::HttpRequestKindNames::PUT => { self._kind = header::HttpRequestKind::PUT; }
-                header::HttpRequestKindNames::PATCH => { self._kind = header::HttpRequestKind::PATCH; }
-                header::HttpRequestKindNames::DELETE => { self._kind = header::HttpRequestKind::DELETE; }
-                _ => {
-                    throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-                }
+            self._kind = utils::methodOf(current[0 .. pos]);
+            if self._kind == header::HttpRequestKind::NONE {
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             }
+
             current = current[pos + 1 .. $];
         } else {
             throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
@@ -174,7 +182,7 @@ pub record HttpRequest {
                 (current[0 .. params], current[params + 1 .. pos])
             } else { (current[0 .. pos], "") };
 
-            self._url = Path(copy url);
+            self._url = url;
             self:.parseParams(params);
             current = current[pos + 1 .. $];
         } else {
@@ -218,12 +226,9 @@ pub record HttpRequest {
      * */
     fn parseParamSingle(mut self, param: [c8]) {
         if let Ok(eq) = find(param, '=') {
-            let key = copy param[0 .. eq];
-            let value = copy param[eq + 1 .. $];
-            self._params[key] = value;
+            self._params[param[0 .. eq]] = param[eq + 1 .. $];
         } else if param.len != 0 {
-            let key = copy param;
-            self._params[key] = "";
+            self._params[param] = "";
         }
     }
 
@@ -270,65 +275,48 @@ pub record HttpRequest {
         throws errors::HttpError
     {
         if let Ok(pos) = find(line, ':') {
-            let headL = copy [toLower(i) for i in line[0 .. pos]];
-            match headL {
-                header::HttpHeaderBasics::ACCEPT => { self._header.accept = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::ACCEPT_CHARSET => { self._header.acceptCharset = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::ACCEPT_ENCODING => { self._header.acceptEncoding = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::ACCEPT_LANG => { self._header.acceptLanguage = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::CONTENT_LENGTH => {
-                    {
-                        self._header.contentLength = std::conv::to!{u32} (self.trim(line[pos + 1 .. $]));
-                    } catch {
-                        _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
+            let name = line[0 .. pos];
+            let value = utils::trim(line[pos + 1 .. $]);
+            if utils::isNamed(name, header::HttpHeaderBasics::ACCEPT) {
+                self._header.accept = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::ACCEPT_CHARSET) {
+                self._header.acceptCharset = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::ACCEPT_ENCODING) {
+                self._header.acceptEncoding = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::ACCEPT_LANG) {
+                self._header.acceptLanguage = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::CONTENT_LENGTH) {
+                {
+                    self._header.contentLength = std::conv::to!{u32} (value);
+                } catch {
+                    _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
+                }
+            } else if utils::isNamed(name, header::HttpHeaderBasics::CONTENT_TYPE) {
+                self._header.contentType = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::HOST) {
+                {
+                    if let Ok(port) = find(value, ':') {
+                        let host = value[0 .. port];
+                        let ip = if host == "localhost" { Ipv4::LOCALHOST } else { std::net::to!{&IpAddr} (host) };
+                        self._header.host = SockAddr(ip, std::conv::to!{u16} (value[port + 1 .. $]));
+                    } else {
+                        self._header.host = SockAddr(Ipv4::UNSPECIFIED, 0);
+                    }
+                } catch {
+                    _ => {
+                        throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                     }
                 }
-                header::HttpHeaderBasics::CONTENT_TYPE => { self._header.contentType = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::HOST => {
-                    {
-                        let hst = self.trim(line[pos + 1 .. $]);
-                        if let Ok(port) = find(hst, ':') {
-                            let name = hst[0 .. port];
-                            let ip = if name == "localhost" { Ipv4::LOCALHOST } else { std::net::to!{&IpAddr} (name) };
-                            self._header.host = SockAddr(ip, std::conv::to!{u16} (hst[port + 1 .. $]));
-                        } else {
-                            self._header.host = SockAddr(Ipv4::UNSPECIFIED, 0);
-                        }
-                    } catch {
-                        _ => {
-                            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-                        }
-                    }
-                }
-                header::HttpHeaderBasics::ORIGIN => { self._header.origin = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::PRIORITY => { self._header.priority = self.trim(line[pos + 1 .. $]); }
-                header::HttpHeaderBasics::USER_AGENT => { self._header.userAgent = self.trim(line[pos + 1 .. $]); }
-                key => {
-                    self._header.unmanaged[copy key] = self.trim(line[pos + 1 .. $]);
-                }
+            } else if utils::isNamed(name, header::HttpHeaderBasics::ORIGIN) {
+                self._header.origin = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::PRIORITY) {
+                self._header.priority = value;
+            } else if utils::isNamed(name, header::HttpHeaderBasics::USER_AGENT) {
+                self._header.userAgent = value;
+            } else {
+                self._header.unmanaged[copy [toLower(c) for c in name]] = value;
             }
         }
-    }
-
-    /*!
-     * ====================================================================================================
-     * ====================================================================================================
-     * ====================================          TRIMMING          ====================================
-     * ====================================================================================================
-     * ====================================================================================================
-     */
-
-    /**
-     * Trim a string by removing spaces in front and back of the string
-     * */
-    fn trim(self, line: [c8])-> [c8] {
-        let mut fst = 0us;
-        while fst < line.len && std::char::isWhite(line[fst]) { fst += 1us; }
-
-        let mut end = line.len;
-        while end > fst && std::char::isWhite(line[end - 1us]) { end -= 1us; }
-
-        copy line[fst .. end]
     }
 
     /*!
@@ -374,7 +362,7 @@ pub mod HttpRequest {
         let mut data: [c8] = [];
         let mut end = 0us;
         loop {
-            if let Ok(e) = headEnd(data) {
+            if let Ok(e) = utils::headEnd(data) {
                 end = e;
                 break;
             }
@@ -388,10 +376,10 @@ pub mod HttpRequest {
                 return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
             }
 
-            data = data ~ chunk;
+            data = if data.len == 0us { chunk } else { data ~ chunk };
         }
 
-        let head = splitLines(data[0us .. end]);
+        let head = utils::splitLines(data[0us .. end]);
         for line in head {
             if line.len > std::unit::MemorySize::KB(2) {
                 return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
@@ -437,16 +425,17 @@ pub mod HttpRequest {
 
     /**
      * Read what `sock` received, at most `HEAD_CHUNK` bytes, awaiting the reactor while it has nothing
-     * @returns: the bytes read, empty once the connection is closed or the read failed
-     * @info: `TcpStream` only reads a given number of bytes, the read goes through the socket itself
+     * @returns: a copy of the bytes read, empty once the connection is closed or the read failed
+     * @info: `TcpStream` only reads a given number of bytes, the read goes through the socket itself, into the
+     *        buffer of the thread, which no other task uses between the read and the copy
      * */
     async readSome(dmut sock: &TcpStream)-> [c8] {
-        let buffer = copy ['\u{0}' ; HEAD_CHUNK];
         let mut got = -1;
         let mut fd = sock.getHandle();
         while got < 0 && fd > 0 {
             errno(ErrnoValue::NONE);
-            got = socket::recv(fd, cast!{*void} (buffer.ptr), cast!u32(buffer.len), cast!i32(SocketFlag::MSG_DONTWAIT));
+            got = socket::recv(fd, cast!{*void} (__READ_BUFFER__.ptr), cast!u32(__READ_BUFFER__.len), cast!i32(SocketFlag::MSG_DONTWAIT));
+            if got > 0 { return copy __READ_BUFFER__[0us .. cast!usize(got)]; }
             if got < 0 {
                 let err = errno();
                 if err == ErrnoValue::EAGAIN {
@@ -458,47 +447,8 @@ pub mod HttpRequest {
             }
         }
 
-        if got <= 0 {
-            // a read of the stream itself finds the end too, and marks it closed for the response
-            let _ = await sock:.receive!{c8} ();
-            return [];
-        }
-
-        buffer[0us .. cast!usize(got)]
-    }
-
-    /**
-     * @returns: the index of the empty line ending the head of a request in `data`, none if it is not received yet
-     * */
-    fn headEnd(data: [c8])-> (usize)? {
-        if data.len < 4us { return none; }
-        for i in 0us .. data.len - 3us {
-            if data[i] == '\r' && data[i + 1us] == '\n' && data[i + 2us] == '\r' && data[i + 3us] == '\n' {
-                return (i)?;
-            }
-        }
-
-        none
-    }
-
-    /**
-     * @returns: the lines of `head`, without their line breaks
-     * */
-    fn splitLines(head: [c8])-> [[c8]] {
-        let mut lines: [[c8]] = [];
-        let mut start = 0us;
-        let mut i = 0us;
-        while i + 1us < head.len {
-            if head[i] == '\r' && head[i + 1us] == '\n' {
-                lines ~= [head[start .. i]];
-                start = i + 2us;
-                i += 2us;
-            } else {
-                i += 1us;
-            }
-        }
-
-        lines ~= [head[start .. $]];
-        lines
+        // a read of the stream itself finds the end too, and marks it closed for the response
+        let _ = await sock:.receive!{c8} ();
+        []
     }
 }
