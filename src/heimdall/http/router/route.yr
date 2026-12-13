@@ -55,6 +55,26 @@ pub record Route {
     }
 
     /**
+     * @returns: true if the segments of a path match the pattern of the route, without reading its parameters
+     * */
+    pub fn fits(self, parts: [[c8]])-> bool {
+        for i in 0us .. self.segments.len {
+            let s = self.segments[i];
+            match s.kind {
+                SegmentKind::WILDCARD => { return true; }
+                SegmentKind::PARAM => {
+                    if i >= parts.len { return false; }
+                }
+                _ => {
+                    if i >= parts.len || parts[i] != s.text { return false; }
+                }
+            }
+        }
+
+        parts.len == self.segments.len
+    }
+
+    /**
      * Match the segments of a path against the pattern of the route
      * @returns: the values of the parameters and the wildcard, if the path matches
      * */

@@ -10,11 +10,23 @@ in utils;
  * Split a path into its non empty segments
  * */
 pub fn splitPath(path: [c8])-> [[c8]] {
-    let mut parts: [[c8]] = [];
-    let mut start = 0us;
+    let mut nb = 0us, mut start = 0us;
     for i in 0us .. path.len + 1us {
         if i == path.len || path[i] == '/' {
-            if i > start { parts = parts ~ [path[start .. i]]; }
+            if i > start { nb += 1us; }
+            start = i + 1us;
+        }
+    }
+
+    let mut parts: [mut [c8]] = copy ["" ; nb];
+    let mut k = 0us;
+    start = 0us;
+    for i in 0us .. path.len + 1us {
+        if i == path.len || path[i] == '/' {
+            if i > start {
+                parts[k] = path[start .. i];
+                k += 1us;
+            }
             start = i + 1us;
         }
     }

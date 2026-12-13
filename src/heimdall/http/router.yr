@@ -59,16 +59,20 @@ pub class Router {
      * @returns: the preferred route matching `parts` and answering `method`, with the values of its parameters
      * */
     pub fn find(self, parts: [[c8]], method: u32)-> (Route, [[c8] => [c8]])? {
-        let mut best: (Route, [[c8] => [c8]])? = none;
+        let mut best: (Route)? = none;
         for r in self._routes {
-            if (r.method & method) == 0u32 { continue; }
-            if let Ok(params) = r.matches(parts) {
-                if let Ok((b, _)) = best && !r.precedes(b) { continue; }
-                best = ((r, params))?;
+            if (r.method & method) == 0u32 || !r.fits(parts) { continue; }
+            if let Ok(b) = best && !r.precedes(b) { continue; }
+            best = (r)?;
+        }
+
+        if let Ok(b) = best {
+            if let Ok(params) = b.matches(parts) {
+                return ((b, params))?;
             }
         }
 
-        best
+        none
     }
 
     /**
@@ -77,7 +81,7 @@ pub class Router {
     pub fn allowed(self, parts: [[c8]])-> (u32)? {
         let mut found = false, mut mask = 0u32;
         for r in self._routes {
-            if let Ok(_) = r.matches(parts) {
+            if r.fits(parts) {
                 found = true;
                 mask = mask | r.method;
             }
