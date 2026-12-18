@@ -1,21 +1,30 @@
 name: Release
 
-# Manual: tags the current commit as gyllir.toml's `version` (bare, no leading v) and publishes a
-# GitHub release whose notes list the pull requests merged since the previous one. A library is
-# built from source by every package depending on it (`git:` dependency, version-filtered against
-# these tags), so there is no asset to attach. Bump the version before dispatching this again;
-# it fails instead of overwriting a version already released.
+# Manual, on a commit whose CI run is green, so it does not run the tests again. The version comes
+# from the pull requests merged since the last release tag (next-version.sh): a minor for a
+# feature or a breaking change, a patch for fixes only, unless the `bump` input names the part. It
+# is written into gyllir.toml, then the `chore: release <version>` commit and its tag are pushed
+# onto the commit released, and the notes are published. A library is built from source by every
+# package depending on it (`git:` dependency, version-filtered against these tags): no asset.
 on:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "The part of the version bumped: auto deduces it from the pull requests merged since the last release"
+        type: choice
+        options: [auto, major, minor, patch]
+        default: auto
 
 permissions:
   contents: write
+  actions: read
+  pull-requests: read
 
 jobs:
   release:
     runs-on: [self-hosted, linux, x64]
     steps:
-      # fetch-depth: 0 so the changelog step below has the history and the tags it walks.
+      # fetch-depth: 0 so the version and the changelog have the history and the tags they walk.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -23,82 +32,101 @@ jobs:
       # The self-hosted runners have no gh CLI of their own; the release steps below need one.
       - uses: ./.github/actions/setup-gh
 
-      - name: Compute toolchain build-args and version
-        id: version
-        run: |
-          set -euo pipefail
-          . ./YMIR_VERSION
-          {
-            echo "tag_name=$(bash .github/scripts/heimdall-version.sh)"
-            echo "brokkr_version=$(sed -n '/^\[compiler\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' gyllir.toml)"
-            echo "gyllir_version=${GYLLIR_VERSION}"
-            echo "llvm_version=${LLVM_VERSION}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Ensure this version has not already been released
+      - name: Ensure the CI of this commit is green
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag_name }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::Release $TAG already exists - bump the version in gyllir.toml before releasing again."
-            exit 1
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "::error::Tag $TAG already exists on origin (with no matching release) - bump the version in gyllir.toml before releasing again."
-            exit 1
-          fi
-
-      # The release body: one entry per pull request merged since the previous release (grouped
-      # by the `[kind]` of its title), then a compare link.
-      - name: Build release notes
-        env:
-          TAG: ${{ steps.version.outputs.tag_name }}
         run: |
           set -euo pipefail
+          # The last CI run of the commit: a run attempted again after a failure counts by its
+          # latest attempt.
+          CONCLUSION="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 1 \
+                            --json conclusion --jq '.[0].conclusion // ""')"
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::the CI of ${GITHUB_SHA} on ${GITHUB_REF_NAME} is '${CONCLUSION:-missing}', not green: release a commit whose CI passed"
+            exit 1
+          fi
 
-          BASE="$(bash .github/scripts/changelog.sh --print-base)"
-
+      - name: Compute the version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          VERSION="$(bash .github/scripts/next-version.sh $([ "$BUMP" != auto ] && echo --bump "$BUMP"))"
+          if [ -z "$VERSION" ]; then
+            echo "::error::nothing to release: no [feat], [breaking] or [fix] pull request merged since $(bash .github/scripts/changelog.sh --print-base)"
+            exit 1
+          fi
+          if gh release view "$VERSION" >/dev/null 2>&1 \
+             || git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+            echo "::error::${VERSION} is already tagged or released"
+            exit 1
+          fi
           {
-            echo "heimdall ${TAG} @ ${GITHUB_SHA}, built and tested with brokkr ${{ steps.version.outputs.brokkr_version }}."
+            echo "version=${VERSION}"
+            echo "brokkr_version=$(sed -n '/^\[compiler\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' gyllir.toml)"
+          } >> "$GITHUB_OUTPUT"
+
+      # The release body: the build provenance line, then one entry per pull request merged
+      # since the previous release (grouped by the `[kind]` of its title), then a compare link.
+      - name: Build release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.version }}
+          BROKKR: ${{ steps.version.outputs.brokkr_version }}
+        run: |
+          set -euo pipefail
+          BASE="$(bash .github/scripts/changelog.sh --print-base)"
+          {
+            echo "heimdall ${TAG}, released from ${GITHUB_SHA}, built and tested with brokkr ${BROKKR}."
             echo
-            if [ -n "$BASE" ]; then
-              echo "## What's changed since ${BASE}"
-            else
-              echo "## What's changed"
-            fi
+            echo "## What's changed since ${BASE}"
             echo
             bash .github/scripts/changelog.sh --since "$BASE"
-            if [ -n "$BASE" ]; then
-              echo
-              echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${BASE}...${TAG}"
-            fi
+            echo
+            echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${BASE}...${TAG}"
           } > "${RUNNER_TEMP}/release-notes.md"
-
           cat "${RUNNER_TEMP}/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: docker/setup-buildx-action@v4
+      - name: Write the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Only the first top-level `version` key: the one above the first [table] header.
+          awk -v new="$VERSION" '
+            !done && /^[[:space:]]*\[/ { done = 1 }
+            !done && /^[[:space:]]*version[[:space:]]*=/ { sub(/"[^"]*"/, "\"" new "\""); done = 1 }
+            { print }
+          ' gyllir.toml > gyllir.toml.tmp
+          mv gyllir.toml.tmp gyllir.toml
+          WRITTEN="$(bash .github/scripts/heimdall-version.sh)"
+          if [ "$WRITTEN" != "$VERSION" ]; then
+            echo "::error::failed to write ${VERSION} into gyllir.toml (still reads ${WRITTEN})"
+            exit 1
+          fi
 
-      # The Dockerfile's `test` stage: builds heimdall and runs ./heimdall.test -sf, so a version
-      # whose tests fail is never tagged.
-      - name: Build and test
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          target: test
-          push: false
-          build-args: |
-            GYLLIR_VERSION=${{ steps.version.outputs.gyllir_version }}
-            LLVM_VERSION=${{ steps.version.outputs.llvm_version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # The self-hosted runner's global config signs tags, which makes `git tag` open an editor.
+          git config commit.gpgsign false
+          git config tag.gpgsign false
+          git commit -qam "chore: release ${VERSION}"
+          git tag "$VERSION"
+
+      # One push for the commit and its tag: refused as a whole when the branch moved since the
+      # commit released, which is then released again from the new head instead.
+      - name: Push the release commit and its tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: git push --atomic origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${VERSION}"
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag_name }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh release create "$TAG" \
-            --target "${{ github.sha }}" \
-            --title "Release $TAG" \
+          gh release create "$VERSION" --verify-tag \
+            --title "Release $VERSION" \
             --notes-file "${RUNNER_TEMP}/release-notes.md"

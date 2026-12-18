@@ -131,9 +131,10 @@ The build system is `gyllir`, which downloads the brokkr `[compiler]` in `gyllir
   `~/.local/gyllir` and links as `.deps/compiler`, without installing what its `.deb` depends on.
 - `.github/workflows/ci.yml`: the Dockerfile's `build` stage (`gyllir test --dry`, failing on any
   compiler warning), then `./heimdall.test -sf -j $(nproc)` and `dev/check-examples.sh` in it.
-- `release.yml` (manual) builds the `test` stage, then tags `version` and publishes the notes;
-  `release-preview.yml` (manual, any ref) does the same under a rolling `preview` pre-release,
-  replaced on every run; `bump-{major,minor,patch}.yml` rewrite `version` and push to `master`.
+- `release.yml` (manual, input `bump`: auto/major/minor/patch) releases a commit whose CI is green
+  without testing it again: the version comes from the PRs merged since the last tag
+  (`next-version.sh`, a minor for a feature or a breaking change, a patch for fixes only), and the
+  `chore: release <version>` commit writing it into `gyllir.toml` is pushed with its tag.
 - Every job runs on `[self-hosted, linux, x64]`, as in the other Ymir repositories.
 
 ### The ymir-dev workspace (`../..`)
