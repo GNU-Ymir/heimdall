@@ -552,8 +552,8 @@ pub class HttpServer {
         let resp = if let Err(err: &errors::HttpError) = read {
             self.unreadable(err)
         } else {
-            let mut rqt = read ?? request::HttpRequest();
-            await self.dispatch(alias rqt)
+            let rqt = read ?? request::HttpRequest();
+            await self.dispatch(rqt)
         };
 
         if let Err(err: &Exception) = await resp.send(alias sock) {
@@ -566,10 +566,10 @@ pub class HttpServer {
     /**
      * The response of the route matching `rqt`, or of the error refusing it
      * */
-    async dispatch(self, mut rqt: request::HttpRequest)-> response::HttpResponse {
+    async dispatch(self, rqt: request::HttpRequest)-> response::HttpResponse {
         self.emitRequest(rqt);
 
-        let mut routed = alias rqt;
+        let mut routed = rqt;
         let parts = router::utils::splitPath(routed.target);
         if let Ok((route, params)) = self._router.find(parts, routed.method) {
             routed:.setPathParameters(params);

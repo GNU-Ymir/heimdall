@@ -7,6 +7,7 @@
 in utils;
 
 use std::char;
+use std::algorithm::searching;
 
 /**
  * @returns: true if `name` is `expected`, whatever the case of their letters
@@ -84,4 +85,31 @@ pub fn splitLines(head: [c8])-> [[c8]] {
 
     lines[k] = head[start .. $];
     lines
+}
+
+/**
+ * @returns: the parameters of the parameter part of a url (after its '?'), by name, a parameter without
+ *           '=' taking the empty value
+ * */
+pub fn parseParams(paramLine: [c8])-> [[c8] => [c8]] {
+    let mut params: [[c8] => mut [c8]] = copy [];
+    let mut current = paramLine;
+    loop {
+        let (param, last) = if let Ok(end) = searching::find(current, '&') {
+            (current[0us .. end], false)
+        } else {
+            (current, true)
+        };
+
+        if let Ok(eq) = searching::find(param, '=') {
+            params[param[0us .. eq]] = param[eq + 1us .. $];
+        } else if param.len != 0us {
+            params[param] = "";
+        }
+
+        if last { break; }
+        current = current[param.len + 1us .. $];
+    }
+
+    params
 }

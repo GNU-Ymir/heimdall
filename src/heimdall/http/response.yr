@@ -44,9 +44,7 @@ pub record HttpResponse {
     pub self (err: &errors::HttpError)
         with self (err.code, body-> err.clientMessage)
     {
-        for k, v in err.headers {
-            self.header.unmanaged[k] = v;
-        }
+        self.header.unmanaged = err.headers;
     }
 
     /**
@@ -55,11 +53,13 @@ pub record HttpResponse {
     pub fn withHeader(self, key: [c8], value: [c8])-> HttpResponse {
         let mut ret = HttpResponse(self.code, body-> self.body, contentType-> self.header.contentType);
         ret.header.version = self.header.version;
+        let mut headers: [[c8] => mut [c8]] = copy [];
         for k, v in self.header.unmanaged {
-            ret.header.unmanaged[k] = v;
+            headers[k] = v;
         }
 
-        ret.header.unmanaged[key] = value;
+        headers[key] = value;
+        ret.header.unmanaged = headers;
         ret
     }
 
@@ -69,14 +69,16 @@ pub record HttpResponse {
     pub fn withDefaultHeaders(self, headers: [[c8] => [c8]])-> HttpResponse {
         let mut ret = HttpResponse(self.code, body-> self.body, contentType-> self.header.contentType);
         ret.header.version = self.header.version;
+        let mut merged: [[c8] => mut [c8]] = copy [];
         for k, v in headers {
-            ret.header.unmanaged[k] = v;
+            merged[k] = v;
         }
 
         for k, v in self.header.unmanaged {
-            ret.header.unmanaged[k] = v;
+            merged[k] = v;
         }
 
+        ret.header.unmanaged = merged;
         ret
     }
 

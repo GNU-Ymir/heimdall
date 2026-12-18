@@ -88,7 +88,7 @@ pub record HttpHeader {
     pub let mut version: HttpVersion = HttpVersion::UNSPECIFIED;
 
     // The unmanaged header content
-    pub let mut unmanaged: [[c8] => mut[c8]] = copy [];
+    pub let mut unmanaged: [[c8] => [c8]] = copy [];
 
     pub self () {}
 

@@ -36,7 +36,7 @@ pub record HttpRequest {
     let mut _url: [c8] = "";
 
     // The parameters passed to the request
-    let mut _params: [[c8] => mut[c8]] = copy [];
+    let mut _params: [[c8] => [c8]] = copy [];
 
     // The values of the parameters of the route answering the request
     let mut _pathParams: [[c8] => [c8]] = copy [];
@@ -73,9 +73,12 @@ pub record HttpRequest {
         }
 
         self:.parseMethod(head[0]);
+        let mut unmanaged: [[c8] => mut [c8]] = copy [];
         for line in head[1us .. $] {
-            self:.parseHeaderLine(line);
+            self:.parseHeaderLine(line, alias unmanaged);
         }
+
+        self._header.unmanaged = unmanaged;
     }
 
 
@@ -183,7 +186,7 @@ pub record HttpRequest {
             } else { (current[0 .. pos], "") };
 
             self._url = url;
-            self:.parseParams(params);
+            self._params = utils::parseParams(params);
             current = current[pos + 1 .. $];
         } else {
             throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
@@ -191,45 +194,6 @@ pub record HttpRequest {
 
         // Parse http version
         self:.parseHttpVersion(current);
-    }
-
-    /*!
-     * ====================================================================================================
-     * ====================================================================================================
-     * ================================          PARSE PARAMETERS          ================================
-     * ====================================================================================================
-     * ====================================================================================================
-     */
-
-    /**
-     * Parse the parameters of the request from the parameter part of the url in the method line
-     * @params:
-     *    - paramLine: the split of the url line(everything after '?' and before ' ')
-     * @info: fills the 'self._params' dictionnary
-     * */
-    fn parseParams(mut self, paramLine: [c8]) {
-        let mut current = paramLine;
-        loop {
-            if let Ok(end) = find(current, '&') {
-                self:.parseParamSingle(current[0 .. end]);
-                current = current[end + 1 .. $];
-            } else {
-                self:.parseParamSingle(current);
-                break;
-            }
-        }
-    }
-
-    /**
-     * Parse a single parameter from a split of the paramLine(splitted between ' ' or '&' tokens)
-     * @info: fills the 'self._params' dictionnary
-     * */
-    fn parseParamSingle(mut self, param: [c8]) {
-        if let Ok(eq) = find(param, '=') {
-            self._params[param[0 .. eq]] = param[eq + 1 .. $];
-        } else if param.len != 0 {
-            self._params[param] = "";
-        }
     }
 
     /*!
@@ -270,8 +234,9 @@ pub record HttpRequest {
      * Parse a header line
      * @params:
      *    - header: the header line to parse
+     *    - unmanaged: the headers the HttpHeader has no field for, by lower-cased name
      * */
-    fn parseHeaderLine(mut self, line: [c8])
+    fn parseHeaderLine(mut self, line: [c8], mut unmanaged: [[c8] => mut [c8]])
         throws errors::HttpError
     {
         if let Ok(pos) = find(line, ':') {
@@ -314,7 +279,7 @@ pub record HttpRequest {
             } else if utils::isNamed(name, header::HttpHeaderBasics::USER_AGENT) {
                 self._header.userAgent = value;
             } else {
-                self._header.unmanaged[copy [toLower(c) for c in name]] = value;
+                unmanaged[copy [toLower(c) for c in name]] = value;
             }
         }
     }
@@ -391,8 +356,8 @@ pub mod HttpRequest {
             return errors::HttpError::refusal!{HttpRequest} (err);
         }
 
-        let mut rqt = parsed ?? HttpRequest();
-        await withBody(alias sock, alias rqt, data[end + 4us .. $])
+        let rqt = parsed ?? HttpRequest();
+        await withBody(alias sock, rqt, data[end + 4us .. $])
     }
 
     /**
@@ -401,14 +366,14 @@ pub mod HttpRequest {
      *    - received: the bytes received after the head, the start of the body
      * @returns: the request with its body, or the HttpError refusing it
      * */
-    async withBody(dmut sock: &TcpStream, mut rqt: HttpRequest, received: [c8])-> (HttpRequest throws errors::HttpError)? {
+    async withBody(dmut sock: &TcpStream, rqt: HttpRequest, received: [c8])-> (HttpRequest throws errors::HttpError)? {
         let len = cast!usize(rqt.header.contentLength);
         if len == 0us { return (rqt)?; }
         if len > HttpRequestBodyLimit {
             return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::REQUEST_ENTITY_TOO_LARGE));
         }
 
-        let mut ret = alias rqt;
+        let mut ret = rqt;
         if received.len >= len {
             ret:.setBody(received[0us .. len]);
             return (ret)?;
