@@ -3,7 +3,7 @@ authors = ["Emile Cadorel <ecadorel@gmail.com>"]
 libraries = []
 type = "library"
 description = "HTTP server and actor system of Ymir"
-version = "0.3.1"
+version = "0.3.2"
 name = "heimdall"
 package-root = "heimdall"
 
