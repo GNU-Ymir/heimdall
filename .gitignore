@@ -12,6 +12,7 @@ __doc/
 
 # Produced artifacts
 /libheimdall.a
+/libheimdall.ylib
 /heimdall.test
 
 # IntelliJ project files
