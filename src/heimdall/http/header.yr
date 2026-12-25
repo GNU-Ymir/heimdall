@@ -54,8 +54,11 @@ pub enum HttpVersion
 
 pub record HttpHeader {
 
-    // The host for the request
-    pub let mut host: SockAddr = SockAddr(Ipv4::UNSPECIFIED, 0);
+    // The host name for the request, as sent
+    pub let mut host: [c8] = "";
+
+    // The port of the host, 0 if none was sent
+    pub let mut port: u16 = 0;
 
     // The kind of content
     pub let mut contentType: [c8] = "";
@@ -94,7 +97,7 @@ pub record HttpHeader {
 
     impl Streamable {
         pub over toStream(self, dmut stream: &StringStream) {
-            stream:.writeln("Host: ", self.host);
+            stream:.writeln("Host: ", self.host, if self.port == 0u16 { "" } else { ":" ~ std::conv::to!{[c8]} (self.port) });
             if self.contentType != "" { stream:.writeln("Content-Type: ", self.contentType); }
             stream:.writeln("Content-Length: ", self.contentLength);
             if self.acceptLanguage != "" { stream:.writeln("Accept-Language: ", self.acceptLanguage); }
