@@ -1,0 +1,61 @@
+/**
+ * Module containing the error of the TLS layer
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in errors;
+
+/**
+ * Error thrown when a TLS context or session cannot be created, loaded, or completed
+ * */
+pub class TlsError over core::exception::Exception {
+
+    // The message of the error, with the last OpenSSL error queued by the thread if there is one
+    pub let msg: [c8];
+
+    /**
+     * @params:
+     *    - msg: the message of the error
+     * */
+    pub self (msg: [c8])
+        with msg = msg
+    {}
+}
+
+@companion
+pub mod TlsError {
+
+    /**
+     * @returns: the error `msg`, followed by the last OpenSSL error queued by the calling thread, if any
+     * */
+    pub fn last(msg: [c8])-> &TlsError {
+        let code = ssl::ERR_get_error();
+        if code == 0u64 {
+            return copy TlsError(msg);
+        }
+
+        let buf = copy ['\u{0}' ; 256us];
+        ssl::ERR_error_string_n(code, cast!{*c8} (buf.ptr), 256us);
+        let mut len = 0us;
+        while len < 256us && buf[len] != '\u{0}' {
+            len += 1us;
+        }
+
+        ssl::ERR_clear_error();
+        copy TlsError(msg ~ ": " ~ buf[0us .. len])
+    }
+
+    /**
+     * @returns: an option holding the error `err` as its error, as an async returning an option answers with it
+     * */
+    pub fn refusal {T} (err: &TlsError)-> (T throws TlsError)? {
+        (raise!{T} (err))?
+    }
+
+    fn raise {T} (err: &TlsError)-> T
+        throws TlsError
+    {
+        throw err;
+    }
+}

@@ -1,0 +1,138 @@
+/**
+ * Module containing the implementation of the TLS session of a server connection
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in session;
+
+use std::concurrency;
+
+/**
+ * The TLS session of a connection socket, its handshake and its reads and writes awaiting the reactor
+ * @warning: the socket must be non blocking, and it is left open by the session
+ * */
+pub class TlsSession {
+
+    // The context the session is created from, kept alive by the session
+    let _context: &TlsContext;
+
+    // The socket of the connection
+    let _fd: i32;
+
+    // The SSL of the connection, null once it is freed
+    let _ssl: *void = null;
+
+    /**
+     * @params:
+     *    - context: the context whose certificate the session serves
+     *    - fd: the non blocking socket of the connection
+     * @throws: TlsError if the session cannot be created on the socket
+     * */
+    pub self (context: &TlsContext, fd: i32)
+        with _context = context
+        , _fd = fd
+        , _ssl = ssl::SSL_new(context.handle())
+        throws TlsError
+    {
+        if self._ssl == null {
+            throw errors::TlsError::last("cannot create the TLS session");
+        }
+
+        if ssl::SSL_set_fd(self._ssl, fd) != 1 {
+            throw errors::TlsError::last("cannot bind the TLS session to the socket");
+        }
+    }
+
+    __dtor(mut self) {
+        if self._ssl != null {
+            ssl::SSL_free(self._ssl);
+        }
+    }
+
+    /**
+     * Complete the handshake of the server side, awaiting the reactor while the client has to send or receive
+     * @returns: the TlsError of a handshake that fails
+     * */
+    pub async handshake(self)-> void? {
+        let mut ret = ssl::SSL_accept(self._ssl);
+        while ret != 1 {
+            if !await self.wait(ret) {
+                return errors::TlsError::refusal!{void} (errors::TlsError::last("the TLS handshake failed"));
+            }
+
+            ret = ssl::SSL_accept(self._ssl);
+        }
+
+        {}?
+    }
+
+    /**
+     * Read what the client sent, at most `limit` bytes, awaiting the reactor while nothing has arrived
+     * @returns: the bytes read, empty once the client closed the connection
+     * @returns: the TlsError of a read that fails
+     * */
+    pub async read(self, limit: usize)-> [c8]? {
+        let buf = copy ['\u{0}' ; limit];
+        let mut got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(limit));
+        while got <= 0 {
+            let code = ssl::SSL_get_error(self._ssl, got);
+            if code == ssl::SSL_ERROR_ZERO_RETURN || (code == ssl::SSL_ERROR_SYSCALL && got == 0) {
+                return []?;
+            }
+
+            if !await self.wait(got) {
+                return errors::TlsError::refusal!{[c8]} (errors::TlsError::last("the TLS read failed"));
+            }
+
+            got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(limit));
+        }
+
+        (copy buf[0us .. cast!usize(got)])?
+    }
+
+    /**
+     * Send `bytes` to the client, awaiting the reactor whenever the socket cannot take them
+     * @returns: the TlsError of a write that fails
+     * */
+    pub async write(self, bytes: [c8])-> void? {
+        let mut sent = 0us;
+        while sent < bytes.len {
+            let rest = bytes[sent .. $];
+            let ret = ssl::SSL_write(self._ssl, cast!{*void} (rest.ptr), cast!i32(rest.len));
+            if ret > 0 {
+                sent += cast!usize(ret);
+            } else if !await self.wait(ret) {
+                return errors::TlsError::refusal!{void} (errors::TlsError::last("the TLS write failed"));
+            }
+        }
+
+        {}?
+    }
+
+    /**
+     * Send the close notification to the client, if it can take it, the socket being left open
+     * */
+    pub fn dispose(mut self) {
+        if self._ssl != null {
+            ssl::SSL_shutdown(self._ssl);
+        }
+    }
+
+    /**
+     * Wait for the socket to be ready for the SSL call that returned `ret` and wanted it
+     * @returns: false if the call failed for another reason
+     * */
+    async wait(self, ret: i32)-> bool {
+        let code = ssl::SSL_get_error(self._ssl, ret);
+        if code == ssl::SSL_ERROR_WANT_READ {
+            await readable(self._fd);
+            true
+        } else if code == ssl::SSL_ERROR_WANT_WRITE {
+            await writable(self._fd);
+            true
+        } else {
+            false
+        }
+    }
+}

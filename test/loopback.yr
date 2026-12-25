@@ -8,6 +8,7 @@ use std::stream;
 use std::time;
 
 use heimdall::http;
+use heimdall::http::connection;
 
 /**
  * @returns: a listener on a port of the loopback picked by the kernel
@@ -52,8 +53,9 @@ pub fn parse(raw: [c8])-> HttpRequest
     client:.sendRawBlocking(raw);
     client:.dispose();
 
-    let read = HttpRequest::receive(alias accepted).run();
-    accepted:.dispose();
+    let dmut conn = copy connection::Connection(alias accepted);
+    let read = HttpRequest::receive(alias conn).run();
+    conn:.dispose();
     match read {
         Ok(rqt) => rqt
         Err(err: &HttpError) => throw err;
@@ -87,8 +89,9 @@ pub fn sent(resp: HttpResponse)-> [c8]
     let dmut client = copy TcpStream::connect(listener.addr);
     let dmut accepted = acceptOnce(alias listener);
 
-    let sending = resp.send(alias accepted).run();
-    accepted:.dispose();
+    let dmut conn = copy connection::Connection(alias accepted);
+    let sending = resp.send(alias conn).run();
+    conn:.dispose();
     if let Err(err: &TcpError) = sending {
         client:.dispose();
         throw err;

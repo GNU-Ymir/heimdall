@@ -9,6 +9,7 @@
 in http;
 
 mod ::code;
+pub mod ::connection;
 mod ::errors;
 mod ::header;
 mod ::request;
