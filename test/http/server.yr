@@ -267,6 +267,60 @@ __test refusesOtherTargets { // a target the server does not serve is refused be
     }
 }
 
+fn onReflect(rqt: HttpRequest)-> HttpResponse {
+    HttpResponse(HttpResponseCode::OK, body-> rqt.target ~ (rqt.parameters["q"] ?? ""))
+}
+
+fn reflectRoutes(dmut server: &HttpServer) {
+    defaultRoutes(alias server);
+    server:.route(Path("/reflect/{rest}"), &onReflect);
+}
+
+__test reflectedInputIsPlainText { // a browser is told not to run the input a route sends back
+    {
+        for target in ["/reflect/x?q=%3Cscript%3Ealert(1)%3C/script%3E", "/reflect/%3Cscript%3Ealert(1)", "/reflect/x?q=<script>alert(1)</script>"] {
+            let response = roundTrip("GET " ~ target ~ " HTTP/1.1\r\n\r\n", routes-> &reflectRoutes);
+            assert(response.startsWith("HTTP/1.1 200 OK\r\n"), target);
+            assert(contains(response, "\r\nContent-Type: text/plain; charset=utf-8\r\n"), target);
+            assert(contains(response, "\r\nX-Content-Type-Options: nosniff\r\n"), target);
+        }
+
+        assert(roundTrip("GET /reflect/x?q=%3Cscript%3E HTTP/1.1\r\n\r\n", routes-> &reflectRoutes).endsWith("\r\n\r\n/reflect/x<script>"), "a");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test refusalsHoldNoInput {
+    {
+        for raw in ["GET /<script> HTTP/1.1\r\n\r\n",
+                    "DELETE /hello?<script> HTTP/1.1\r\n\r\n",
+                    "<script> / HTTP/1.1\r\n\r\n",
+                    "POST /echo HTTP/1.1\r\nX-A: <script>\r\nContent-Length: 200000000\r\n\r\n"] {
+            let response = roundTrip(raw);
+            assert(response.startsWith("HTTP/1.1 4"), raw);
+            assert(contains(response, "\r\nContent-Length: 0\r\n"), raw);
+            assert(!contains(response, "script"), raw);
+        }
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test traceIsNotEchoed { // a TRACE is only answered by a route of its method
+    {
+        let refused = roundTrip("TRACE /hello HTTP/1.1\r\nX-Secret: token\r\n\r\n");
+        assert(refused.startsWith("HTTP/1.1 405 "), "a");
+        assert(!contains(refused, "token"), "b");
+
+        let missing = roundTrip("TRACE /missing HTTP/1.1\r\nX-Secret: token\r\n\r\n");
+        assert(missing.startsWith("HTTP/1.1 404 "), "c");
+        assert(!contains(missing, "token"), "d");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
 __test handlerCodeAndBody {
     {
         let response = roundTrip("GET /teapot HTTP/1.1\r\n\r\n", routes-> &teapotRoutes);
@@ -442,7 +496,7 @@ __test servesSeveralRequests {
 
 __test refusalsAreAnswered { // a request refused while being read is answered in HTTP/1.1, with its code
     {
-        assert(roundTrip("GET /hello HTTP/1.1\r\nContent-Length: x\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n"), "a");
+        assert(roundTrip("GET /hello HTTP/1.1\r\nContent-Length: x\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\n"), "a");
         assert(roundTrip("GET /hello HTTP/1.0\r\nHost: 127.0.0.1:x\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request\r\n"), "b");
         assert(roundTrip("GET /hello HTTP/1.1\r\nHost: localhost:8080\r\n\r\n").startsWith("HTTP/1.1 200 OK\r\n"), "c");
     } catch {
