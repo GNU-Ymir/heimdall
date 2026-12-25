@@ -116,6 +116,9 @@ The build system is `gyllir`, which downloads the brokkr `[compiler]` in `gyllir
   `-j N`, `-s`, `-cov`, `-l`. Tests run concurrently in one process under `-j`, so a test creating
   threads must release them (`ActorSystem::join`, `TaskPool::dispose`), and a test opening a
   socket must not depend on a fixed port another test may hold.
+- `test/http/fuzz.yr` feeds seeded mutated requests to the parser. `HEIMDALL_FUZZ_CASES` and
+  `HEIMDALL_FUZZ_SEED` lengthen or replay a run of `./heimdall.test`, a failure printing its seed;
+  `fuzz.yml` (manual) does a long run on CI.
 - Keep the compiler's unused-import warning `E3038` at zero; it only credits a `use` when a symbol is
   reached through the shortened path.
 - Doc examples: `dev/check-examples.sh` (`-j N`, `-f SUBSTR`, `-k`, `-v`, `BROKKR=…`) extracts
