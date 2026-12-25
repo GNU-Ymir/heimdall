@@ -251,12 +251,18 @@ pub record HttpRequest {
                 self._header.contentType = value;
             } else if utils::isNamed(name, header::HttpHeaderBasics::HOST) {
                 {
-                    if let Ok(port) = find(value, ':') {
-                        let host = value[0 .. port];
-                        let ip = if host == "localhost" { Ipv4::LOCALHOST } else { std::net::to!{&IpAddr} (host) };
-                        self._header.host = SockAddr(ip, std::conv::to!{u16} (value[port + 1 .. $]));
+                    let colon = utils::lastColon(value);
+                    if colon == value.len {
+                        self._header.host = value;
+                        self._header.port = 0u16;
+                    } else if utils::isDigits(value[colon + 1us .. $]) {
+                        self._header.host = value[0us .. colon];
+                        self._header.port = std::conv::to!{u16} (value[colon + 1us .. $]);
+                    } else if let Ok(_) = find(value[colon + 1us .. $], ']') {
+                        self._header.host = value;
+                        self._header.port = 0u16;
                     } else {
-                        self._header.host = SockAddr(Ipv4::UNSPECIFIED, 0);
+                        throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                     }
                 } catch {
                     _ => {

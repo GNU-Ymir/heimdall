@@ -6,7 +6,7 @@
 
 in header;
 
-use std::{net, stream};
+use std::stream;
 
 pub enum HttpRequestKind: u32
 | POST    = 0b000000001
@@ -54,8 +54,11 @@ pub enum HttpVersion
 
 pub record HttpHeader {
 
-    // The host for the request
-    pub let mut host: SockAddr = SockAddr(Ipv4::UNSPECIFIED, 0);
+    // The name of the host the request is for, as sent: an IP address or a DNS name, without its port
+    pub let mut host: [c8] = "";
+
+    // The port of the host the request is for, 0 when the request names none
+    pub let mut port: u16 = 0u16;
 
     // The kind of content
     pub let mut contentType: [c8] = "";
@@ -94,7 +97,11 @@ pub record HttpHeader {
 
     impl Streamable {
         pub over toStream(self, dmut stream: &StringStream) {
-            stream:.writeln("Host: ", self.host);
+            if self.port == 0u16 {
+                stream:.writeln("Host: ", self.host);
+            } else {
+                stream:.writeln("Host: ", self.host, ":", self.port);
+            }
             if self.contentType != "" { stream:.writeln("Content-Type: ", self.contentType); }
             stream:.writeln("Content-Length: ", self.contentLength);
             if self.acceptLanguage != "" { stream:.writeln("Accept-Language: ", self.acceptLanguage); }

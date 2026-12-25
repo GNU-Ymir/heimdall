@@ -37,6 +37,27 @@ pub fn methodOf(name: [c8])-> header::HttpRequestKind {
 /**
  * @returns: `line` without the spaces it starts and ends with, a slice of it
  * */
+pub fn isDigits(text: [c8])-> bool {
+    if text.len == 0us { return false; }
+    for i in 0us .. text.len {
+        if text[i] < '0' || text[i] > '9' { return false; }
+    }
+
+    true
+}
+
+/**
+ * @returns: the index of the last ':' of `value`, its length if it has none
+ * */
+pub fn lastColon(value: [c8])-> usize {
+    let mut colon = value.len;
+    for i in 0us .. value.len {
+        if value[i] == ':' { colon = i; }
+    }
+
+    colon
+}
+
 pub fn trim(line: [c8])-> [c8] {
     let mut fst = 0us;
     while fst < line.len && isWhite(line[fst]) { fst += 1us; }

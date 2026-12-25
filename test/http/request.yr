@@ -2,7 +2,6 @@ in request;
 
 use std::fs;
 use std::io;
-use std::net;
 
 use heimdall::http;
 
@@ -175,10 +174,26 @@ __test headerLinesWithoutColonAreIgnored {
 __test host {
     {
         let rqt = parse("GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
-        assert(rqt.header.host == SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 8080u16), "a");
+        assert(rqt.header.host == "127.0.0.1", "a");
+        assert(rqt.header.port == 8080u16, "b");
 
         let noPort = parse("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        assert(noPort.header.host == SockAddr(Ipv4::UNSPECIFIED, 0u16), "b");
+        assert(noPort.header.host == "127.0.0.1", "c");
+        assert(noPort.header.port == 0u16, "d");
+
+        let named = parse("GET / HTTP/1.1\r\nHost: heimdall.test:8444\r\n\r\n");
+        assert(named.header.host == "heimdall.test", "e");
+        assert(named.header.port == 8444u16, "f");
+
+        let ipv6 = parse("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n");
+        assert(ipv6.header.host == "[::1]", "g");
+        assert(ipv6.header.port == 8080u16, "h");
+
+        let ipv6NoPort = parse("GET / HTTP/1.1\r\nHost: [::1]\r\n\r\n");
+        assert(ipv6NoPort.header.host == "[::1]", "i");
+        assert(ipv6NoPort.header.port == 0u16, "j");
+
+        assert(refusal("GET / HTTP/1.1\r\nHost: heimdall.test:port\r\n\r\n") == 400u32, "k");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
