@@ -123,7 +123,7 @@ __test bindsPathParameters {
     {
         let response = get("/users/42");
         assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "a");
-        assert(contains(response, "Content-Type: text/plain\r\n"), "b");
+        assert(contains(response, "Content-Type: text/plain; charset=utf-8\r\n"), "b");
         assert(response.endsWith("\r\n\r\nuser 42"), "c");
 
         assert(get("/sum/3/0.5?scale=2").endsWith("\r\n\r\n6.500000"), "d");
@@ -158,12 +158,12 @@ __test refusesUnboundParameters {
     {
         let invalid = get("/users/abc");
         assert(invalid.startsWith("HTTP/1.1 400 Bad Request\r\n"), "a");
-        assert(invalid.endsWith("\r\n\r\ninvalid value for parameter id: abc"), "b");
+        assert(invalid.endsWith("\r\n\r\ninvalid value for parameter id"), "b");
 
         assert(get("/users/-1").startsWith("HTTP/1.1 400 "), "c");
-        assert(get("/sum/1/x?scale=1").endsWith("\r\n\r\ninvalid value for parameter b: x"), "d");
+        assert(get("/sum/1/x?scale=1").endsWith("\r\n\r\ninvalid value for parameter b"), "d");
         assert(get("/sum/1/2").endsWith("\r\n\r\nmissing parameter scale"), "e");
-        assert(get("/search?q=x&exact=maybe").endsWith("\r\n\r\ninvalid value for parameter exact: maybe"), "f");
+        assert(get("/search?q=x&exact=maybe").endsWith("\r\n\r\ninvalid value for parameter exact"), "f");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -262,7 +262,7 @@ __test asyncRoutes {
 
         let unbound = get("/async/users/seven", group-> "async");
         assert(unbound.startsWith("HTTP/1.1 400 Bad Request\r\n"), "d");
-        assert(unbound.endsWith("\r\n\r\ninvalid value for parameter id: seven"), "e");
+        assert(unbound.endsWith("\r\n\r\ninvalid value for parameter id"), "e");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }

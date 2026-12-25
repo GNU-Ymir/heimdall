@@ -140,7 +140,7 @@ pub fn if (!isRequest!{__pragma!parameter_type (F, I)}) bind {fn F, I: usize} (r
     if let Ok(v) = convert!{__pragma!parameter_type (F, I)} (value) {
         v
     } else {
-        if err == "" { err = "invalid value for parameter " ~ name ~ ": " ~ value; }
+        if err == "" { err = "invalid value for parameter " ~ name; }
         __pragma!parameter_type (F, I)::init
     }
 }
