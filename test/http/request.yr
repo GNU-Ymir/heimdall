@@ -188,6 +188,17 @@ __test host {
         err => { println(err); assert(false, "threw"); }
     }
 
+    let v6 = parse("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n");
+    assert(v6.header.host == "[::1]", "k");
+    assert(v6.header.port == 8080u16, "l");
+
+    let v6NoPort = parse("GET / HTTP/1.1\r\nHost: [2001:db8::1]\r\n\r\n");
+    assert(v6NoPort.header.host == "[2001:db8::1]", "m");
+    assert(v6NoPort.header.port == 0u16, "n");
+
+    assert(refusal("GET / HTTP/1.1\r\nHost: [::1\r\n\r\n") == 400u32, "o");
+    assert(refusal("GET / HTTP/1.1\r\nHost: [::1]x\r\n\r\n") == 400u32, "p");
+    assert(refusal("GET / HTTP/1.1\r\nHost: ::1:8080\r\n\r\n") == 400u32, "q");
     assert(refusal("GET / HTTP/1.1\r\nHost: 127.0.0.1:http\r\n\r\n") == 400u32, "g");
     assert(refusal("GET / HTTP/1.1\r\nHost: 127.0.0.1:70000\r\n\r\n") == 400u32, "h");
     assert(refusal("GET / HTTP/1.1\r\nHost: evil.com/path\r\n\r\n") == 400u32, "i");

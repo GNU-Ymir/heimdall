@@ -207,6 +207,30 @@ pub fn hasFramingAmbiguity(lines: [[c8]])-> bool {
 }
 
 /**
+ * @returns: the host of a Host header value, without its port, and the port as text, empty when there is none,
+ *           an IPv6 address being kept in its brackets, or none if the value cannot be split
+ * */
+pub fn splitHost(value: [c8])-> ([c8], [c8])? {
+    if value.len > 0us && value[0us] == '[' {
+        if let Ok(close) = find(value, ']') {
+            let rest = value[close + 1us .. $];
+            if rest.len == 0us { return (value, "")?; }
+            if rest[0us] == ':' { return (value[0us .. close + 1us], rest[1us .. $])?; }
+        }
+
+        return none;
+    }
+
+    if let Ok(colon) = find(value, ':') {
+        let portText = value[colon + 1us .. $];
+        if let Ok(_) = find(portText, ':') { return none; }
+        return (value[0us .. colon], portText)?;
+    }
+
+    (value, "")?
+}
+
+/**
  * @returns: true if `value` is a host name, optionally followed by a port, made of letters, digits and `.-_:[]`
  * */
 pub fn isHostName(value: [c8])-> bool {
