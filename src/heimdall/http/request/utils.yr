@@ -37,7 +37,7 @@ pub fn methodOf(name: [c8])-> header::HttpRequestKind {
 /**
  * @returns: `line` without the spaces it starts and ends with, a slice of it
  * */
-pub fn trim(line: [c8])-> [c8] {
+pub fn trim(line: [c8])-> [c8] ensures r => r.len <= line.len {
     let mut fst = 0us;
     while fst < line.len && isWhite(line[fst]) { fst += 1us; }
 
@@ -64,7 +64,7 @@ pub fn headEnd(data: [c8])-> (usize)? {
 /**
  * @returns: the lines of `head`, slices of it without their line breaks
  * */
-pub fn splitLines(head: [c8])-> [[c8]] {
+pub fn splitLines(head: [c8])-> [[c8]] ensures r => r.len >= 1us {
     let mut nb = 1us;
     for i in 1us .. head.len {
         if head[i - 1us] == '\r' && head[i] == '\n' { nb += 1us; }
@@ -112,4 +112,110 @@ pub fn parseParams(paramLine: [c8])-> [[c8] => [c8]] {
     }
 
     params
+}
+
+/**
+ * @returns: the code of the character `c`
+ * */
+fn ord(c: c8)-> u32 {
+    cast!u32(cast!u8(c))
+}
+
+/**
+ * @returns: true if `line` holds a control character, other than the horizontal tab
+ * */
+pub fn hasControl(line: [c8])-> bool {
+    for c in line {
+        let v = ord(c);
+        if (v < 32u32 && v != 9u32) || v == 127u32 { return true; }
+    }
+
+    false
+}
+
+/**
+ * @returns: the value of `c`, a single hexadecimal digit, none if it is not one
+ * */
+pub fn hexDigit(c: c8)-> (u32)? {
+    if c >= '0' && c <= '9' { return (ord(c) - 48u32)?; }
+    if c >= 'a' && c <= 'f' { return (ord(c) - 87u32)?; }
+    if c >= 'A' && c <= 'F' { return (ord(c) - 55u32)?; }
+    none
+}
+
+/**
+ * @returns: `path` with its percent-encoded octets decoded, none if one of them is not valid
+ * */
+pub fn percentDecode(path: [c8])-> ([c8])? {
+    let mut out: [mut c8] = copy ['\u{0}' ; path.len];
+    let mut n = 0us;
+    let mut i = 0us;
+    while i < path.len {
+        if path[i] == '%' {
+            if i + 2us >= path.len { return none; }
+            let hi = if let Ok(h) = hexDigit(path[i + 1us]) { h } else { return none; };
+            let lo = if let Ok(l) = hexDigit(path[i + 2us]) { l } else { return none; };
+            out[n] = cast!c8(cast!u8(hi * 16u32 + lo));
+            i += 3us;
+        } else {
+            out[n] = path[i];
+            i += 1us;
+        }
+        n += 1us;
+    }
+
+    (copy out[0us .. n])?
+}
+
+/**
+ * @returns: true if `path` has a segment `.` or `..`, which the server refuses rather than resolving
+ * */
+pub fn hasDotSegment(path: [c8])-> bool {
+    let mut start = 0us;
+    for i in 0us .. path.len + 1us {
+        if i == path.len || path[i] == '/' {
+            let part = path[start .. i];
+            if part == "." || part == ".." { return true; }
+            start = i + 1us;
+        }
+    }
+
+    false
+}
+
+/**
+ * @returns: true if the header lines `lines` frame their body ambiguously: a Transfer-Encoding, which is not
+ *           supported, or Content-Length headers disagreeing with each other
+ * */
+pub fn hasFramingAmbiguity(lines: [[c8]])-> bool {
+    let mut length: [c8] = "";
+    let mut seen = false;
+    for line in lines {
+        if let Ok(pos) = find(line, ':') {
+            let name = line[0 .. pos];
+            if isNamed(name, "transfer-encoding") { return true; }
+            if isNamed(name, "content-length") {
+                let value = trim(line[pos + 1 .. $]);
+                if seen && value != length { return true; }
+                length = value;
+                seen = true;
+            }
+        }
+    }
+
+    false
+}
+
+/**
+ * @returns: true if `value` is a host name, optionally followed by a port, made of letters, digits and `.-_:[]`
+ * */
+pub fn isHostName(value: [c8])-> bool {
+    for c in value {
+        let v = ord(c);
+        let ok = (v >= 48u32 && v <= 57u32) || (v >= 65u32 && v <= 90u32) || (v >= 97u32 && v <= 122u32)
+            || c == '.' || c == '-' || c == '_' || c == ':' || c == '[' || c == ']';
+        if !ok { return false; }
+    }
+
+    true
 }

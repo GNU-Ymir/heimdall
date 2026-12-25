@@ -12,7 +12,7 @@ use loopback;
 __test fullResponse {
     {
         let response = sent(HttpResponse(HttpResponseCode::OK, body-> "hello"));
-        assert(response == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", "a");
+        assert(response == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nhello", "a");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -21,7 +21,7 @@ __test fullResponse {
 __test emptyBody {
     {
         let response = sent(HttpResponse(HttpResponseCode::NO_CONTENT));
-        assert(response == "HTTP/1.1 204 No Content\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "a");
+        assert(response == "HTTP/1.1 204 No Content\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", "a");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -33,8 +33,8 @@ __test contentType {
         assert(contains(json, "\r\nContent-Type: application/json\r\n"), "a");
 
         let untyped = sent(HttpResponse(HttpResponseCode::OK, body-> "raw", contentType-> ""));
-        assert(!contains(untyped, "Content-Type"), "b");
-        assert(untyped == "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw", "c");
+        assert(!contains(untyped, "\r\nContent-Type: "), "b");
+        assert(untyped == "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nraw", "c");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -114,4 +114,27 @@ __test refusalHeaders { // the response refusing a request with an error sets th
     let common = HttpError::common(HttpResponseCode::UNAUTHORIZED);
     let _ = common.withHeader("X-Shared", "no");
     assert(common.headers.len == 0us, "d"); // a copy carries the header, the shared error is left as it is
+}
+
+__test lineBreaksInHeadersAreRefused { // a header value or name holding a line break is never sent, the response is a 500
+    {
+        let split = sent(HttpResponse(HttpResponseCode::OK, body-> "x").withHeader("X-A", "a\r\nSet-Cookie: stolen=1"));
+        assert(split == "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n" ~ "X-Content-Type-Options: nosniff\r\n" ~ "Connection: close\r\n\r\n", "a");
+
+        let named = sent(HttpResponse(HttpResponseCode::OK, body-> "x").withHeader("X-A\nB", "value"));
+        assert(contains(named, "500 Internal Server Error"), "b");
+        assert(!contains(named, "X-A"), "c");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test nosniffCanBeOverridden {
+    {
+        let sniffed = sent(HttpResponse(HttpResponseCode::OK, body-> "x").withHeader("X-Content-Type-Options", "off"));
+        assert(contains(sniffed, "\r\nX-Content-Type-Options: off\r\n"), "a");
+        assert(!contains(sniffed, "nosniff"), "b");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
 }

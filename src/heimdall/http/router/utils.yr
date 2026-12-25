@@ -9,7 +9,7 @@ in utils;
 /**
  * Split a path into its non empty segments
  * */
-pub fn splitPath(path: [c8])-> [[c8]] {
+pub fn splitPath(path: [c8])-> [[c8]] ensures r => r.len <= path.len {
     let mut nb = 0us, mut start = 0us;
     for i in 0us .. path.len + 1us {
         if i == path.len || path[i] == '/' {

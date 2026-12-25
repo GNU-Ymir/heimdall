@@ -8,7 +8,7 @@ in request;
 
 mod ::utils;
 
-use std::{char, net, net::tcp, stream};
+use std::{char, net::tcp, stream};
 use std::algorithm::searching;
 use std::fs;
 use std::concurrency;
@@ -22,6 +22,9 @@ def HEAD_CHUNK = 4096us;
 
 // the longest head of a request
 def HEAD_LIMIT = std::unit::MemorySize::KB(64);
+
+// the most lines a head of a request holds, its request line included
+def HEAD_LINES_LIMIT = 101us;
 
 // the buffer the reads of the calling thread receive into, before their bytes are copied out
 @thread
@@ -72,6 +75,10 @@ pub record HttpRequest {
             throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
         }
 
+        if utils::hasFramingAmbiguity(head[1us .. $]) {
+            throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+        }
+
         self:.parseMethod(head[0]);
         let mut unmanaged: [[c8] => mut [c8]] = copy [];
         for line in head[1us .. $] {
@@ -104,7 +111,7 @@ pub record HttpRequest {
     }
 
     /**
-     * @returns: the url being called as it was received, without its parameters
+     * @returns: the path being called, percent-decoded, without its parameters
      * @info: `url` splits it into a `Path` at every call, this one does not
      * */
     @field
@@ -185,7 +192,14 @@ pub record HttpRequest {
                 (current[0 .. params], current[params + 1 .. pos])
             } else { (current[0 .. pos], "") };
 
-            self._url = url;
+            self._url = if let Ok(path) = utils::percentDecode(url) { path } else {
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+            };
+
+            if utils::hasControl(self._url) || utils::hasDotSegment(self._url) {
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+            }
+
             self._params = utils::parseParams(params);
             current = current[pos + 1 .. $];
         } else {
@@ -259,18 +273,21 @@ pub record HttpRequest {
             } else if utils::isNamed(name, header::HttpHeaderBasics::CONTENT_TYPE) {
                 self._header.contentType = value;
             } else if utils::isNamed(name, header::HttpHeaderBasics::HOST) {
-                {
-                    if let Ok(port) = find(value, ':') {
-                        let host = value[0 .. port];
-                        let ip = if host == "localhost" { Ipv4::LOCALHOST } else { std::net::to!{&IpAddr} (host) };
-                        self._header.host = SockAddr(ip, std::conv::to!{u16} (value[port + 1 .. $]));
-                    } else {
-                        self._header.host = SockAddr(Ipv4::UNSPECIFIED, 0);
+                if !utils::isHostName(value) {
+                    throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+                }
+
+                if let Ok(port) = find(value, ':') {
+                    {
+                        self._header.port = std::conv::to!{u16} (value[port + 1 .. $]);
+                    } catch {
+                        _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
                     }
-                } catch {
-                    _ => {
-                        throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
-                    }
+
+                    self._header.host = value[0 .. port];
+                } else {
+                    self._header.host = value;
+                    self._header.port = 0;
                 }
             } else if utils::isNamed(name, header::HttpHeaderBasics::ORIGIN) {
                 self._header.origin = value;
@@ -345,8 +362,12 @@ pub mod HttpRequest {
         }
 
         let head = utils::splitLines(data[0us .. end]);
+        if head.len > HEAD_LINES_LIMIT {
+            return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
+        }
+
         for line in head {
-            if line.len > std::unit::MemorySize::KB(2) {
+            if line.len > std::unit::MemorySize::KB(2) || utils::hasControl(line) {
                 return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
             }
         }

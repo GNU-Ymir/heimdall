@@ -6,6 +6,8 @@
 
 in response;
 
+mod ::utils;
+
 use std::net::tcp;
 
 /**
@@ -94,6 +96,15 @@ pub record HttpResponse {
      * @returns: the bytes sent for the response: its status line, its header and its body
      * */
     pub fn encode(self)-> [c8] {
+        for key, value in self.header.unmanaged {
+            if utils::hasLineBreak(key) || utils::hasLineBreak(value) {
+                let mut refused = HttpResponse(HttpResponseCode::INTERNAL_SERVER_ERROR);
+                refused.header.version = self.header.version;
+                return refused.encode();
+            }
+        }
+
+        let nosniff = !utils::hasHeader(self.header.unmanaged, "X-Content-Type-Options");
         let version = match self.header.version {
             header::HttpVersion::V0_9 => "HTTP/0.9 "
             header::HttpVersion::V1_0 => "HTTP/1.0 "
@@ -104,7 +115,7 @@ pub record HttpResponse {
 
         let status: u16 = self.code;
         let typed = self.header.contentType != "";
-        let mut pieces: [mut [c8]] = copy ["" ; 10us + (if typed { 3us } else { 0us }) + 4us * self.header.unmanaged.len];
+        let mut pieces: [mut [c8]] = copy ["" ; 10us + (if typed { 3us } else { 0us }) + (if nosniff { 1us } else { 0us }) + 4us * self.header.unmanaged.len];
         let mut n = 0us;
         for piece in [version, std::conv::to!{[c8]} (status), " ", code::utils::message(self.code), "\r\n"] {
             pieces[n] = piece; n += 1us;
@@ -121,6 +132,8 @@ pub record HttpResponse {
         for key, value in self.header.unmanaged {
             for piece in [key, ": ", value, "\r\n"] { pieces[n] = piece; n += 1us; }
         }
+
+        if nosniff { pieces[n] = "X-Content-Type-Options: nosniff\r\n"; n += 1us; }
 
         // The server closes the connection once the response is sent, keep-alive is not supported (HTTPS-16)
         for piece in ["Connection: close\r\n\r\n", self.body] { pieces[n] = piece; n += 1us; }
