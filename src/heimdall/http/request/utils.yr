@@ -181,6 +181,16 @@ pub fn percentDecode(path: [c8], plusIsSpace: bool = false)-> ([c8])? {
 }
 
 /**
+ * @returns: true if a request of method `method` can target `path`: a path starting with a '/', or '*' for an OPTIONS.
+ *           The absolute form (`http://host/path`) and the authority form (`host:port`) are for proxies
+ * */
+pub fn isTarget(path: [c8], method: header::HttpRequestKind)-> bool {
+    if path == "*" { return method == header::HttpRequestKind::OPTIONS; }
+
+    path.len != 0us && path[0us] == '/'
+}
+
+/**
  * @returns: true if `path` has a segment `.` or `..`, which the server refuses rather than resolving
  * */
 pub fn hasDotSegment(path: [c8])-> bool {

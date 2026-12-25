@@ -247,6 +247,26 @@ __test parametersDoNotChangeTheRoute {
     }
 }
 
+__test emptySegmentsDoNotChangeTheRoute {
+    {
+        assert(roundTrip("GET //hello HTTP/1.1\r\n\r\n").endsWith("\r\n\r\nhello"), "a");
+        assert(roundTrip("GET /hello/ HTTP/1.1\r\n\r\n").endsWith("\r\n\r\nhello"), "b");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test refusesOtherTargets { // a target the server does not serve is refused before it is routed
+    {
+        assert(roundTrip("GET hello HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 400 "), "a");
+        assert(roundTrip("GET http://other/hello HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 400 "), "b");
+        assert(roundTrip("GET /x/../hello HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 400 "), "c");
+        assert(roundTrip("OPTIONS * HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 404 "), "d");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
 __test handlerCodeAndBody {
     {
         let response = roundTrip("GET /teapot HTTP/1.1\r\n\r\n", routes-> &teapotRoutes);
