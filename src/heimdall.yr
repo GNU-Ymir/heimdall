@@ -6,3 +6,4 @@ in heimdall;
 
 pub mod ::actor;
 pub mod ::http;
+pub mod ::secret;

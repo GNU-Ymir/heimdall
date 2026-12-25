@@ -2,6 +2,7 @@ in __test__;
 
 mod .helpers;
 mod .errors;
+mod .secret;
 mod .loopback;
 
 mod .actor;
