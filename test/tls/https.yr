@@ -1,0 +1,97 @@
+in https;
+
+use std::algorithm::searching;
+use std::fs;
+use std::io;
+use std::net::tcp;
+use std::stream;
+use std::time;
+
+use heimdall::http;
+
+use helpers;
+
+extern (C) fn TLS_client_method()-> *void;
+extern (C) fn SSL_CTX_new(method: *void)-> *void;
+extern (C) fn SSL_CTX_free(ctx: *void);
+extern (C) fn SSL_new(ctx: *void)-> *void;
+extern (C) fn SSL_free(ssl: *void);
+extern (C) fn SSL_set_fd(ssl: *void, fd: i32)-> i32;
+extern (C) fn SSL_connect(ssl: *void)-> i32;
+extern (C) fn SSL_write(ssl: *void, buf: *void, num: i32)-> i32;
+extern (C) fn SSL_read(ssl: *void, buf: *void, num: i32)-> i32;
+
+/**
+ * @returns: everything the TLS server at `port` answers to `raw`, read until it closes the connection
+ * */
+fn exchangeTls(port: u16, raw: [c8])-> [c8]
+    throws TcpError
+{
+    let dmut response = copy StringStream();
+    let dmut client = copy TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), port));
+    client:.setRecvTimeout(seconds(5u64));
+
+    let ctx = SSL_CTX_new(TLS_client_method());
+    let ssl = SSL_new(ctx);
+    SSL_set_fd(ssl, client.getHandle());
+    if SSL_connect(ssl) == 1 {
+        SSL_write(ssl, cast!{*void} (raw.ptr), cast!i32(raw.len));
+
+        let buf = copy ['\u{0}' ; 4096us];
+        loop {
+            let got = SSL_read(ssl, cast!{*void} (buf.ptr), 4096);
+            if got <= 0 { break; }
+            response:.write(buf[0us .. cast!usize(got)]);
+        }
+    }
+
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    client:.dispose();
+    response[]
+}
+
+fn onHello(_: HttpRequest)-> HttpResponse {
+    HttpResponse(HttpResponseCode::OK, body-> "hello")
+}
+
+fn onEcho(rqt: HttpRequest)-> HttpResponse {
+    HttpResponse(HttpResponseCode::OK, body-> rqt.body)
+}
+
+__test answersOverTls {
+    {
+        let dmut server = copy HttpServer(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16), nbThreads-> 2u32);
+        server:.setTls("test/resources/tls/server.crt", "test/resources/tls/server.key");
+        server:.route(Path("/hello"), &onHello);
+        server:.start();
+
+        let response = exchangeTls(server.port, "GET /hello HTTP/1.1\r\n\r\n");
+        server:.kill();
+        server:.join();
+
+        assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "a");
+        assert(contains(response, "Content-Length: 5\r\n"), "b");
+        assert(contains(response, "\r\n\r\nhello"), "c");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test readsTheBodyOverTls {
+    {
+        let dmut server = copy HttpServer(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16), nbThreads-> 2u32);
+        server:.setTls("test/resources/tls/server.crt", "test/resources/tls/server.key");
+        server:.route(Path("/echo"), &onEcho, method-> HttpRequestKind::POST);
+        server:.start();
+
+        let response = exchangeTls(server.port, "POST /echo HTTP/1.1\r\nContent-Length: 15\r\n\r\nheimdall's body");
+        server:.kill();
+        server:.join();
+
+        assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "a");
+        assert(contains(response, "\r\n\r\nheimdall's body"), "b");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}

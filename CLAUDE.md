@@ -75,7 +75,7 @@ The layout of the other non-midgard Ymir projects (`../bootstrap`, `../ymir-lsp`
 
 - `gyllir.toml`: `type = "library"`, `package-root = "heimdall"`, `[std]` pinned to the midgard
   release, `[registry]` this repository.
-- `src/heimdall.yr`: the package root, declaring `heimdall::http` and `heimdall::actor`.
+- `src/heimdall.yr`: the package root, declaring `heimdall::http`, `heimdall::actor`, `heimdall::secret` and `heimdall::tls`.
 - `src/heimdall/http*`: the HTTP server (`server`, `request`, `response`, `header`, `errors`, the
   `HttpResponseCode` enum and its reason phrases in `code`, `code::utils`),
   formerly `std::net::http`, its route table (`router`, `router::{route,segment,utils}`) and the
@@ -85,6 +85,11 @@ The layout of the other non-midgard Ymir projects (`../bootstrap`, `../ymir-lsp`
   asyncs, a plain function being wrapped into one. Neither throws, an async being unable to: both
   return the `HttpError` refusing a request in an option, an `HttpAnswer` (`refuse`, or
   `HttpError::refusal!{T}` for an option of something else than an `HttpResponse`).
+- `src/heimdall/http/connection.yr`: the connection of a client, its socket read and written as is, or through the TLS session
+  of the server (`Connection(sock, context)`); the request and the response only see this.
+- `src/heimdall/tls*`: the TLS layer on OpenSSL (`ssl` extern bindings, `TlsContext` loading a certificate and its key,
+  `TlsSession` for the handshake and the reads and writes of a non-blocking socket, `TlsError`). `HttpServer::setTls` secures
+  its connections; the libraries `ssl` and `crypto` are linked through `gyllir.toml`, and CI needs `libssl-dev`.
 - `src/heimdall/actor*`: the actor system (`base`, `errors`, `reference`, `request`, `sys`,
   `sys::{message,utils}`), formerly `std::concurrency::actor`.
 - `test/__test__.yr`: the test root, mirroring `src/` (`test/http/…`, `test/actor/…`).

@@ -1,0 +1,49 @@
+in context;
+
+use std::io;
+
+use heimdall::tls;
+
+/**
+ * @returns: the certificate of the test server, self-signed for localhost
+ * */
+fn certificate()-> [c8] {
+    "test/resources/tls/server.crt"
+}
+
+/**
+ * @returns: the private key of the test server
+ * */
+fn privateKey()-> [c8] {
+    "test/resources/tls/server.key"
+}
+
+__test loadsCertificateAndKey {
+    {
+        let _ = copy tls::TlsContext(certificate(), privateKey());
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test rejectsMissingCertificate {
+    let mut threw = false;
+    {
+        let _ = copy tls::TlsContext("test/resources/tls/missing.crt", privateKey());
+    } catch {
+        _: &tls::TlsError => { threw = true; }
+    }
+
+    assert(threw, "a");
+}
+
+__test rejectsKeyOfAnotherCertificate {
+    let mut threw = false;
+    {
+        let _ = copy tls::TlsContext(certificate(), "test/resources/tls/other.key");
+    } catch {
+        _: &tls::TlsError => { threw = true; }
+    }
+
+    assert(threw, "a");
+}
