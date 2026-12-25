@@ -187,6 +187,10 @@ pub record HttpRequest {
                 (current[0 .. params], current[params + 1 .. pos])
             } else { (current[0 .. pos], "") };
 
+            if !utils::isTarget(url, self._kind) {
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+            }
+
             self._url = if let Ok(path) = utils::percentDecode(url) { path } else {
                 throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             };

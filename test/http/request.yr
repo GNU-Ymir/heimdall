@@ -329,9 +329,38 @@ __test dotSegments { // `.` and `..` segments are refused, encoded or not, and s
     assert(refusal("GET /a/%2E%2e HTTP/1.1\r\n\r\n") == 400u32, "d");
     assert(refusal("GET /.. HTTP/1.1\r\n\r\n") == 400u32, "e");
 
+    assert(refusal("GET /a/../../b HTTP/1.1\r\n\r\n") == 400u32, "g");
+    assert(refusal("GET /a%2f..%2fb HTTP/1.1\r\n\r\n") == 400u32, "h");
+    assert(refusal("GET /..%2f..%2fetc/passwd HTTP/1.1\r\n\r\n") == 400u32, "i");
+
     {
         let rqt = parse("GET /a..b/.hidden HTTP/1.1\r\n\r\n");
         assert(rqt.url == Path("/a..b/.hidden"), "f");
+
+        // an over-long encoding of `..` is kept as its bytes, never read as dots
+        let overlong = parse("GET /%c0%ae%c0%ae/b HTTP/1.1\r\n\r\n");
+        let dot = [cast!c8(cast!u8(192u32)), cast!c8(cast!u8(174u32))];
+        assert(overlong.target == "/" ~ dot ~ dot ~ "/b", "j");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test targetForms { // a target is a path starting with a `/`, or `*` for an OPTIONS
+    assert(refusal("GET hello HTTP/1.1\r\n\r\n") == 400u32, "a");
+    assert(refusal("GET %2fhello HTTP/1.1\r\n\r\n") == 400u32, "b");
+    assert(refusal("GET ?a=1 HTTP/1.1\r\n\r\n") == 400u32, "c");
+    assert(refusal("GET  HTTP/1.1\r\n\r\n") == 400u32, "d");
+    assert(refusal("GET http://other/x HTTP/1.1\r\n\r\n") == 400u32, "e");
+    assert(refusal("CONNECT other:443 HTTP/1.1\r\n\r\n") == 400u32, "f");
+    assert(refusal("GET * HTTP/1.1\r\n\r\n") == 400u32, "g");
+    assert(refusal("OPTIONS *a HTTP/1.1\r\n\r\n") == 400u32, "h");
+
+    {
+        assert(parse("OPTIONS * HTTP/1.1\r\n\r\n").target == "*", "i");
+        assert(parse("GET //a HTTP/1.1\r\n\r\n").target == "//a", "j");
+        assert(parse("GET /a/ HTTP/1.1\r\n\r\n").target == "/a/", "k");
+        assert(parse("GET /a?to=http://other/../x HTTP/1.1\r\n\r\n").target == "/a", "l");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
