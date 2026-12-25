@@ -1,0 +1,21 @@
+/**
+ * This module implements the TLS layer of the http server: the context loading a certificate and its key,
+ * and the session of a connection socket, both on the bindings of OpenSSL.
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in tls;
+
+mod ::context;
+mod ::errors;
+mod ::session;
+mod ::ssl;
+
+pub def TlsContext: context::TlsContext;
+pub def TlsSession: session::TlsSession;
+
+/**
+ * The error of a TLS context or session that cannot be created, loaded or completed
+ * */
+pub use TlsError = errors::TlsError;

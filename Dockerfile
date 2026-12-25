@@ -22,7 +22,7 @@ RUN test -n "$GYLLIR_VERSION" && test -n "$LLVM_VERSION" || \
 # what gyllir needs to fetch it (curl, dpkg-deb).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git build-essential \
-        libgc-dev libdwarf-dev libgmp10 libmpfr6 "libllvm${LLVM_VERSION}" \
+        libgc-dev libdwarf-dev libssl-dev libgmp10 libmpfr6 "libllvm${LLVM_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL -o /tmp/gyllir.deb \
