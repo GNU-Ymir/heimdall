@@ -137,6 +137,7 @@ __test bindsQueryParameters {
     {
         assert(get("/search?q=heimdall&exact=true").endsWith("\r\n\r\nexactly heimdall"), "a");
         assert(get("/search?q=heimdall&exact=0").endsWith("\r\n\r\nlike heimdall"), "b");
+        assert(get("/search?q=a%20b+c&exact=0").endsWith("\r\n\r\nlike a b c"), "d");
         assert(get("/search?exact&q=x").endsWith("\r\n\r\nexactly x"), "c"); // a flag without value is true
     } catch {
         err => { println(err); assert(false, "threw"); }
