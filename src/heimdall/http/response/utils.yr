@@ -1,0 +1,38 @@
+/**
+ * Module containing the functions checking the headers of a response before it is encoded
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in utils;
+
+use std::char;
+
+/**
+ * @returns: true if `value` holds a carriage return or a line feed
+ * */
+pub fn hasLineBreak(value: [c8])-> bool {
+    for c in value {
+        if c == '\r' || c == '\n' { return true; }
+    }
+
+    false
+}
+
+/**
+ * @returns: true if `headers` holds a header named `name`, whatever the case of its letters
+ * */
+pub fn hasHeader(headers: [[c8] => [c8]], name: [c8])-> bool {
+    for key, _ in headers {
+        if key.len == name.len {
+            let mut same = true;
+            for i in 0us .. name.len {
+                if toLower(key[i]) != toLower(name[i]) { same = false; break; }
+            }
+
+            if same { return true; }
+        }
+    }
+
+    false
+}
