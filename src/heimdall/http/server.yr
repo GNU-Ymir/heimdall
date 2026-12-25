@@ -40,6 +40,9 @@ pub class HttpServer {
     // The tcp listener of the server
     let dmut _listener: (&TcpListener)? = none;
 
+    // The TLS context securing the connections, none for a plain http server
+    let dmut _tls: (&heimdall::tls::TlsContext)? = none;
+
     // The async accepting the connections, completed once the listener is closed
     let dmut _accepting: (&TaskHandle!{void})? = none;
 
@@ -123,6 +126,25 @@ pub class HttpServer {
      * ====================================================================================================
      * ====================================================================================================
      */
+
+    /**
+     * Secure the connections of the server with TLS, serving the certificate at `certFile` and its private key at `keyFile`, both in PEM format
+     * @warning: to be set before `start`, the connections accepted before are not secured
+     * @throws: TlsError if one of the files cannot be loaded, or the key does not match the certificate
+     * @example:
+     * ```
+     * use heimdall::http;
+     *
+     * let dmut server = copy HttpServer();
+     * server:.setTls("server.crt", "server.key");
+     * ```
+     * */
+    pub fn setTls(mut self, certFile: [c8], keyFile: [c8])
+        throws heimdall::tls::TlsError
+    {
+        let dmut context = copy heimdall::tls::TlsContext(certFile, keyFile);
+        self._tls = (alias context)?;
+    }
 
     /**
      * Set a route, replacing the routes matching the same paths
@@ -545,10 +567,30 @@ pub class HttpServer {
     }
 
     /**
-     * Read a request from `sock`, answer it, then close the connection
+     * Secure `sock` with the TLS context of the server, if any, then read a request from it, answer it, and close the connection
      * */
     async session(self, dmut sock: &TcpStream) {
-        let read = await request::HttpRequest::receive(alias sock);
+        let dmut conn = {
+            if let Ok(ctx) = self._tls {
+                copy connection::Connection(alias sock, ctx)
+            } else {
+                copy connection::Connection(alias sock)
+            }
+        } catch {
+            err: &Exception => {
+                self.emitConnectionError(err);
+                sock:.dispose();
+                return;
+            }
+        };
+
+        if let Err(err: &Exception) = await conn:.handshake() {
+            self.emitConnectionError(err);
+            conn:.dispose();
+            return;
+        }
+
+        let read = await request::HttpRequest::receive(alias conn);
         let resp = if let Err(err: &errors::HttpError) = read {
             self.unreadable(err)
         } else {
@@ -556,11 +598,11 @@ pub class HttpServer {
             await self.dispatch(rqt)
         };
 
-        if let Err(err: &Exception) = await resp.send(alias sock) {
+        if let Err(err: &Exception) = await resp.send(alias conn) {
             self.emitConnectionError(err);
         }
 
-        sock:.dispose();
+        conn:.dispose();
     }
 
     /**
