@@ -18,7 +18,7 @@ pub mod ::utils;
  * its name, converted to its type (`[c8]`, `bool` or a number), an `HttpRequest` parameter
  * receiving the request. A missing or invalid value is answered with a 400 naming the parameter.
  * The function is an async, or a plain function run as one. It returns an `HttpResponse`, or a
- * `[c8]` answered as a 200 `text/plain`, or an option of them holding the `HttpError` refusing
+ * `[c8]` answered as a 200 `text/plain; charset=utf-8`, or an option of them holding the `HttpError` refusing
  * the request (an `HttpAnswer` for a response, see `refuse`), answered with its code and client
  * message. It never throws.
  * @info: the methods of a mask are summed, gyc not evaluating `|` at compile time (YMI-277)
