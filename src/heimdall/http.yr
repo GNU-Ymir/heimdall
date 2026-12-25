@@ -103,3 +103,17 @@ pub def refuse = errors::HttpError::refuse;
  * The answer of a route with a header set, on its response or on the error refusing its request
  * */
 pub def withHeader = response::HttpResponse::withHeader;
+
+/**
+ * Escape a text written in the content or a quoted attribute of an HTML page
+ * @example:
+ * ```
+ * use heimdall::http;
+ *
+ * fn onHello(rqt: HttpRequest)-> HttpResponse {
+ *     let name = rqt.parameters["name"] ?? "you";
+ *     HttpResponse(HttpResponseCode::OK, body-> "<p>Hello " ~ escapeHtml(name) ~ "</p>", contentType-> "text/html; charset=utf-8")
+ * }
+ * ```
+ * */
+pub def escapeHtml = response::utils::escapeHtml;

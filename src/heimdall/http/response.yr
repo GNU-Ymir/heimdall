@@ -6,7 +6,7 @@
 
 in response;
 
-mod ::utils;
+pub mod ::utils;
 
 use std::net::tcp;
 
@@ -30,9 +30,9 @@ pub record HttpResponse {
      * @params:
      *    - code: the status code of the response
      *    - body: the content sent to the client
-     *    - contentType: the value of the Content-Type header, none sent if empty
+     *    - contentType: the value of the Content-Type header, `application/octet-stream` if empty, none being sent without a body
      * */
-    pub self (code: HttpResponseCode, body: [c8] = "", contentType: [c8] = "text/plain")
+    pub self (code: HttpResponseCode, body: [c8] = "", contentType: [c8] = "text/plain; charset=utf-8")
         with code = code
         , body = body
     {
@@ -114,7 +114,8 @@ pub record HttpResponse {
         };
 
         let status: u16 = self.code;
-        let typed = self.header.contentType != "";
+        let contentType = if self.header.contentType == "" && self.body.len != 0us { "application/octet-stream" } else { self.header.contentType };
+        let typed = contentType != "" && !utils::hasHeader(self.header.unmanaged, "Content-Type");
         let mut pieces: [mut [c8]] = copy ["" ; 10us + (if typed { 3us } else { 0us }) + (if nosniff { 1us } else { 0us }) + 4us * self.header.unmanaged.len];
         let mut n = 0us;
         for piece in [version, std::conv::to!{[c8]} (status), " ", code::utils::message(self.code), "\r\n"] {
@@ -122,7 +123,7 @@ pub record HttpResponse {
         }
 
         if typed {
-            for piece in ["Content-Type: ", self.header.contentType, "\r\n"] { pieces[n] = piece; n += 1us; }
+            for piece in ["Content-Type: ", contentType, "\r\n"] { pieces[n] = piece; n += 1us; }
         }
 
         for piece in ["Content-Length: ", std::conv::to!{[c8]} (self.body.len), "\r\n"] {

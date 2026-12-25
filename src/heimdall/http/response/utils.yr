@@ -1,5 +1,5 @@
 /**
- * Module containing the functions checking the headers of a response before it is encoded
+ * Module containing the functions checking the headers of a response, and escaping the text of its body
  * @authors: Emile Cadorel
  * @license: GPLv3
  */
@@ -35,4 +35,46 @@ pub fn hasHeader(headers: [[c8] => [c8]], name: [c8])-> bool {
     }
 
     false
+}
+
+/**
+ * @returns: `text` with the characters `& < > " '` escaped, to be written in the content or a quoted attribute of an HTML page
+ * @warning: does not make `text` safe in a script, a style, an unquoted attribute or a url
+ * */
+pub fn escapeHtml(text: [c8])-> [c8] {
+    let mut len = 0us;
+    for c in text {
+        let name = htmlEntity(c);
+        len += if name.len == 0us { 1us } else { name.len };
+    }
+
+    if len == text.len { return text; }
+
+    let mut out: [mut c8] = copy ['\u{0}' ; len];
+    let mut n = 0us;
+    for c in text {
+        let name = htmlEntity(c);
+        if name.len == 0us {
+            out[n] = c;
+            n += 1us;
+        } else {
+            for e in name { out[n] = e; n += 1us; }
+        }
+    }
+
+    out
+}
+
+/**
+ * @returns: the HTML entity of `c`, empty if it is written as is
+ * */
+fn htmlEntity(c: c8)-> [c8] {
+    match c {
+        '&' => "&amp;"
+        '<' => "&lt;"
+        '>' => "&gt;"
+        '"' => "&quot;"
+        '\'' => "&#39;"
+        _ => ""
+    }
 }
