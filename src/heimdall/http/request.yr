@@ -12,20 +12,11 @@ use std::{char, net, net::tcp, stream};
 use std::algorithm::searching;
 use std::fs;
 use std::concurrency;
-use etc::c::socket;
-use etc::runtime::errno;
 
 def HttpRequestBodyLimit = std::unit::MemorySize::MB(100);
 
-// the most bytes a read of the head of a request takes at once
-def HEAD_CHUNK = 4096us;
-
 // the longest head of a request
 def HEAD_LIMIT = std::unit::MemorySize::KB(64);
-
-// the buffer the reads of the calling thread receive into, before their bytes are copied out
-@thread
-lazy __READ_BUFFER__ : [c8] = core::types::array::allocArray!{c8} (HEAD_CHUNK);
 
 pub record HttpRequest {
 
@@ -320,10 +311,10 @@ pub record HttpRequest {
 pub mod HttpRequest {
 
     /**
-     * Read a request from `sock`, awaiting the reactor whenever nothing has arrived
+     * Read a request from `conn`, awaiting the reactor whenever nothing has arrived
      * @returns: the request, or the HttpError refusing it, a 400 for a request the client left unfinished
      * */
-    pub async receive(dmut sock: &TcpStream)-> (HttpRequest throws errors::HttpError)? {
+    pub async receive(dmut conn: &connection::Connection)-> (HttpRequest throws errors::HttpError)? {
         let mut data: [c8] = [];
         let mut end = 0us;
         loop {
@@ -336,7 +327,7 @@ pub mod HttpRequest {
                 return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
             }
 
-            let chunk = await readSome(alias sock);
+            let chunk = await conn:.read();
             if chunk.len == 0us {
                 return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
             }
@@ -357,16 +348,16 @@ pub mod HttpRequest {
         }
 
         let rqt = parsed ?? HttpRequest();
-        await withBody(alias sock, rqt, data[end + 4us .. $])
+        await withBody(alias conn, rqt, data[end + 4us .. $])
     }
 
     /**
-     * Read the body of `rqt` from `sock`, as long as its Content-Length says
+     * Read the body of `rqt` from `conn`, as long as its Content-Length says
      * @params:
      *    - received: the bytes received after the head, the start of the body
      * @returns: the request with its body, or the HttpError refusing it
      * */
-    async withBody(dmut sock: &TcpStream, rqt: HttpRequest, received: [c8])-> (HttpRequest throws errors::HttpError)? {
+    async withBody(dmut conn: &connection::Connection, rqt: HttpRequest, received: [c8])-> (HttpRequest throws errors::HttpError)? {
         let len = cast!usize(rqt.header.contentLength);
         if len == 0us { return (rqt)?; }
         if len > HttpRequestBodyLimit {
@@ -380,40 +371,11 @@ pub mod HttpRequest {
         }
 
         let dmut rest = copy ['\u{0}' ; len - received.len];
-        if let Err(_) = await sock:.receiveRaw(alias rest) {
+        if let Err(_) = await conn:.readBytes(alias rest) {
             return errors::HttpError::refusal!{HttpRequest} (errors::HttpError::common(HttpResponseCode::BAD_REQUEST));
         }
 
         ret:.setBody(received ~ rest);
         (ret)?
-    }
-
-    /**
-     * Read what `sock` received, at most `HEAD_CHUNK` bytes, awaiting the reactor while it has nothing
-     * @returns: a copy of the bytes read, empty once the connection is closed or the read failed
-     * @info: `TcpStream` only reads a given number of bytes, the read goes through the socket itself, into the
-     *        buffer of the thread, which no other task uses between the read and the copy
-     * */
-    async readSome(dmut sock: &TcpStream)-> [c8] {
-        let mut got = -1;
-        let mut fd = sock.getHandle();
-        while got < 0 && fd > 0 {
-            errno(ErrnoValue::NONE);
-            got = socket::recv(fd, cast!{*void} (__READ_BUFFER__.ptr), cast!u32(__READ_BUFFER__.len), cast!i32(SocketFlag::MSG_DONTWAIT));
-            if got > 0 { return copy __READ_BUFFER__[0us .. cast!usize(got)]; }
-            if got < 0 {
-                let err = errno();
-                if err == ErrnoValue::EAGAIN {
-                    await readable(fd);
-                    fd = sock.getHandle();
-                } else if err != ErrnoValue::EINTR {
-                    got = 0;
-                }
-            }
-        }
-
-        // a read of the stream itself finds the end too, and marks it closed for the response
-        let _ = await sock:.receive!{c8} ();
-        []
     }
 }
