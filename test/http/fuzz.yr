@@ -1,0 +1,153 @@
+/**
+ * Fuzz test of the request parser: whatever a client sends is either read or refused with a 4xx.
+ * `HEIMDALL_FUZZ_CASES` sets the number of cases, and `HEIMDALL_FUZZ_SEED` the seed of the first one, the next cases
+ * taking the seeds following it: a failing case is replayed alone from the seed it prints, with a single case.
+ */
+in fuzz;
+
+use core::exception::panicking;
+
+use std::{conv, env, rand};
+
+use heimdall::http;
+
+use loopback;
+
+def DEFAULT_SEED = 2463534242u64;
+def DEFAULT_CASES = 400u64;
+
+// the valid requests the cases are mutated from
+def CORPUS = ["GET / HTTP/1.1\r\n\r\n",
+              "GET /a/b%20c/%C3%A9?x=1&y=%26+z&&flag HTTP/1.1\r\nHost: example.com:8443\r\nAccept: */*\r\n\r\n",
+              "POST /a/b?x=1 HTTP/1.1\r\nHost: [::1]:80\r\nContent-Length: 2\r\nX-A: b\r\n\r\nok",
+              "PUT /up HTTP/1.0\r\nContent-Type: text/csv\r\nContent-Length: 11\r\nUser-Agent: fuzz\r\n\r\na,b\r\n1,2\r\n\r\n",
+              "OPTIONS * HTTP/1.1\r\nOrigin: http://127.0.0.1\r\nPriority: u=1\r\n\r\n",
+              "DELETE //a/ HTTP/2\r\nContent-Length: 0\r\nContent-Length: 0\r\nAccept-Language: fr\r\n\r\n"];
+
+// the pieces inserted in a request, the ones the parser splits on or refuses
+def TOKENS = ["\r", "\n", "\r\n", "\r\n\r\n", ":", "?", "&", "=", "%", "%2e%2e%2f", "%00", "+", "/", "..", " ", "\t", "\u{0}", "*", "[", "]",
+              "Host: ", "Content-Length: ", "Content-Length: 4294967296\r\n", "Transfer-Encoding: chunked\r\n", "HTTP/1.1"];
+
+/**
+ * @returns: the value of the environment variable `name`, `other` if it is not set
+ * */
+fn setting(name: [c8], other: u64)-> u64
+    throws CastFailure
+{
+    let value = unsafe { getVar(name) };
+    if value == "" { other } else { value.to!{u64} () }
+}
+
+/**
+ * @returns: `len` random bytes
+ * */
+fn noise(dmut rnd: &Random, len: usize)-> [c8] {
+    let mut out: [mut c8] = copy ['\u{0}' ; len];
+    for i in 0us .. len { out[i] = cast!c8(rnd:.uniform(0u8, 255u8)); }
+    out
+}
+
+/**
+ * @returns: `raw` with a random change: a byte replaced, a token or a long run inserted, a part removed or repeated, or its end cut
+ * */
+fn mutate(dmut rnd: &Random, raw: [c8])-> [c8] {
+    if raw.len == 0us { return noise(alias rnd, 1us); }
+
+    let at = rnd:.uniform(0us, raw.len - 1us);
+    let end = rnd:.uniform(at, raw.len);
+    match rnd:.uniform(0u32, 9u32) {
+        0u32 | 1u32 | 2u32 => raw[0us .. at] ~ noise(alias rnd, 1us) ~ raw[at + 1us .. $]
+        3u32 | 4u32 | 5u32 => raw[0us .. at] ~ TOKENS[rnd:.uniform(0us, TOKENS.len - 1us)] ~ raw[at .. $]
+        6u32 => {
+            let len = rnd:.uniform(1us, 3000us);
+            let run = copy [raw[at] ; len];
+            raw[0us .. at] ~ run ~ raw[at .. $]
+        }
+        7u32 => raw[0us .. at] ~ raw[end .. $]
+        8u32 => raw[0us .. end] ~ raw[at .. $]
+        _ => raw[0us .. at]
+    }
+}
+
+/**
+ * @returns: the request of the case of seed `seed`: random bytes one time out of ten, a mutated request of the corpus otherwise
+ * */
+fn generate(seed: u64)-> [c8] {
+    let dmut rnd = copy Random(seed-> seed);
+    if rnd:.uniform(0u32, 9u32) == 0u32 {
+        let len = rnd:.uniform(0us, 512us);
+        return noise(alias rnd, len) ~ "\r\n\r\n";
+    }
+
+    let mut raw: [c8] = CORPUS[rnd:.uniform(0us, CORPUS.len - 1us)];
+    for _ in 0u32 .. rnd:.uniform(1u32, 6u32) {
+        raw = mutate(alias rnd, raw);
+    }
+
+    raw
+}
+
+/**
+ * @returns: what is inconsistent in `rqt`, empty if nothing is
+ * */
+fn inconsistency(rqt: HttpRequest)-> [c8] {
+    if rqt.body.len != cast!usize(rqt.header.contentLength) { return "the body is not of its Content-Length"; }
+
+    let target = rqt.target;
+    if target == "*" {
+        if rqt.method != HttpRequestKind::OPTIONS { return "* is not the target of an OPTIONS"; }
+    } else if target.len == 0us || target[0us] != '/' {
+        return "the target is not a path";
+    }
+
+    for name, _ in rqt.parameters {
+        if name.len == 0us { return "a parameter has no name"; }
+    }
+
+    ""
+}
+
+/**
+ * @returns: what is wrong in the way `raw` is read or refused, empty if nothing is
+ * */
+fn failure(raw: [c8])-> [c8] {
+    {
+        inconsistency(parse(raw))
+    } catch {
+        err: &HttpError => {
+            let status: u16 = err.code;
+            let code = cast!u32(status);
+            if code >= 400u32 && code < 500u32 { "" } else { "refused with a " ~ code.to!{[c8]} () }
+        }
+        err => { "threw " ~ err.to!{[c8]} () }
+    }
+}
+
+/**
+ * @returns: the first failure of the `cases` cases from the seed `seed`, with the seed replaying it, empty if there is none
+ * */
+fn firstFailure(seed: u64, cases: u64)-> [c8] {
+    for i in 0u64 .. cases {
+        let raw = generate(seed + i);
+        let found = match catchPanic(copy || => failure(raw)) {
+            Ok(f) => f
+            Err(p: &PanicError) => "panicked: " ~ p.to!{[c8]} ()
+        };
+
+        if found != "" {
+            return "replay with HEIMDALL_FUZZ_SEED=" ~ (seed + i).to!{[c8]} () ~ " HEIMDALL_FUZZ_CASES=1\n" ~ found ~ "\n" ~ raw;
+        }
+    }
+
+    ""
+}
+
+__test requestsAreReadOrRefused {
+    let found = {
+        firstFailure(setting("HEIMDALL_FUZZ_SEED", DEFAULT_SEED), setting("HEIMDALL_FUZZ_CASES", DEFAULT_CASES))
+    } catch {
+        err => { "invalid setting " ~ err.to!{[c8]} () }
+    };
+
+    assert(found == "", found);
+}
