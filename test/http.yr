@@ -4,3 +4,4 @@ mod ::request;
 mod ::response;
 mod ::server;
 mod ::routing;
+mod ::fuzz;

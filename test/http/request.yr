@@ -393,21 +393,3 @@ __test headerLinesAreCapped { // a head of more than 101 lines, the request line
     head = head ~ "X-Line: 1\r\n";
     assert(refusal(head ~ "\r\n") == 400u32, "b");
 }
-
-__test requestsNeverCrash { // a deterministic stream of mutated heads is refused or read, never a crash
-    let dmut seed: u32 = 2463534242u32;
-    let base = "POST /a/b?x=1 HTTP/1.1\r\nHost: h:1\r\nContent-Length: 2\r\nX-A: b\r\n\r\nok";
-    for _ in 0us .. 300us {
-        let dmut raw = copy base;
-        for _ in 0us .. 4us {
-            seed = seed ^ (seed << 13u32);
-            seed = seed ^ (seed >> 17u32);
-            seed = seed ^ (seed << 5u32);
-            let at = cast!usize(seed) % raw.len;
-            raw[at] = cast!c8(cast!u8(seed % 256u32));
-        }
-
-        let code = refusal(raw);
-        assert(code == 0u32 || code == 400u32 || code == 413u32, "a");
-    }
-}
