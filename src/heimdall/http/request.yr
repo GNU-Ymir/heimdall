@@ -277,17 +277,21 @@ pub record HttpRequest {
                     throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                 }
 
-                if let Ok(port) = find(value, ':') {
-                    {
-                        self._header.port = std::conv::to!{u16} (value[port + 1 .. $]);
-                    } catch {
-                        _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
-                    }
+                if let Ok((host, portText)) = utils::splitHost(value) {
+                    if portText.len == 0us {
+                        self._header.host = host;
+                        self._header.port = 0;
+                    } else {
+                        {
+                            self._header.port = std::conv::to!{u16} (portText);
+                        } catch {
+                            _ => { throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST); }
+                        }
 
-                    self._header.host = value[0 .. port];
+                        self._header.host = host;
+                    }
                 } else {
-                    self._header.host = value;
-                    self._header.port = 0;
+                    throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
                 }
             } else if utils::isNamed(name, header::HttpHeaderBasics::ORIGIN) {
                 self._header.origin = value;
