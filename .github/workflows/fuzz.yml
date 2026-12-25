@@ -1,0 +1,42 @@
+name: Fuzz
+
+# Manual: a long run of the fuzz test of the request parser, whose bounded run is part of CI. The
+# seed changes at every run unless one is given; a failure prints the seed replaying its case.
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "The number of requests generated"
+        default: "1000000"
+      seed:
+        description: "The seed of the first request, the id of the run if empty"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: heimdall-fuzz:${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  fuzz:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/build-image
+        with:
+          tag: ${{ env.IMAGE }}
+
+      - name: Fuzz the request parser
+        env:
+          HEIMDALL_FUZZ_CASES: ${{ inputs.cases }}
+          HEIMDALL_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+        run: |
+          docker run --rm -e HEIMDALL_FUZZ_CASES -e HEIMDALL_FUZZ_SEED "$IMAGE" \
+            ./heimdall.test -f http::fuzz::requestsAreReadOrRefused
+
+      - name: Drop this run's image tag
+        if: always()
+        run: docker image rm -f "$IMAGE" || true
