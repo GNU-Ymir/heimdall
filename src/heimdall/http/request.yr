@@ -115,6 +115,10 @@ pub record HttpRequest {
         self._header
     }
 
+    /**
+     * @returns: the parameters of the url by name, percent-decoded, a `+` standing for a space
+     * @warning: a decoded value can hold any character, line breaks included
+     * */
     @field
     pub fn parameters(self)-> [[c8] => [c8]] {
         self._params
@@ -191,7 +195,10 @@ pub record HttpRequest {
                 throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
             }
 
-            self._params = utils::parseParams(params);
+            self._params = if let Ok(parsed) = utils::parseParams(params) { parsed } else {
+                throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);
+            };
+
             current = current[pos + 1 .. $];
         } else {
             throw errors::HttpError::common(HttpResponseCode::BAD_REQUEST);

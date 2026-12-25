@@ -88,10 +88,10 @@ pub fn splitLines(head: [c8])-> [[c8]] ensures r => r.len >= 1us {
 }
 
 /**
- * @returns: the parameters of the parameter part of a url (after its '?'), by name, a parameter without
- *           '=' taking the empty value
+ * @returns: the decoded parameters of the parameter part of a url (after its '?'), by name, or none if one of them is
+ *           not validly encoded. A parameter without '=' takes the empty value, one without a name is ignored
  * */
-pub fn parseParams(paramLine: [c8])-> [[c8] => [c8]] {
+pub fn parseParams(paramLine: [c8])-> ([[c8] => [c8]])? {
     let mut params: [[c8] => mut [c8]] = copy [];
     let mut current = paramLine;
     loop {
@@ -101,17 +101,21 @@ pub fn parseParams(paramLine: [c8])-> [[c8] => [c8]] {
             (current, true)
         };
 
-        if let Ok(eq) = searching::find(param, '=') {
-            params[param[0us .. eq]] = param[eq + 1us .. $];
-        } else if param.len != 0us {
-            params[param] = "";
-        }
+        let (rawName, rawValue) = if let Ok(eq) = searching::find(param, '=') {
+            (param[0us .. eq], param[eq + 1us .. $])
+        } else {
+            (param, "")
+        };
+
+        let name = if let Ok(n) = percentDecode(rawName, plusIsSpace-> true) { n } else { return none; };
+        let value = if let Ok(v) = percentDecode(rawValue, plusIsSpace-> true) { v } else { return none; };
+        if name.len != 0us { params[name] = value; }
 
         if last { break; }
         current = current[param.len + 1us .. $];
     }
 
-    params
+    (params)?
 }
 
 /**
@@ -144,9 +148,18 @@ pub fn hexDigit(c: c8)-> (u32)? {
 }
 
 /**
+ * @params:
+ *    - plusIsSpace: true to decode '+' as a space, as in the parameters of a url
  * @returns: `path` with its percent-encoded octets decoded, none if one of them is not valid
  * */
-pub fn percentDecode(path: [c8])-> ([c8])? {
+pub fn percentDecode(path: [c8], plusIsSpace: bool = false)-> ([c8])? {
+    let mut encoded = false;
+    for c in path {
+        if c == '%' || (plusIsSpace && c == '+') { encoded = true; break; }
+    }
+
+    if !encoded { return (path)?; }
+
     let mut out: [mut c8] = copy ['\u{0}' ; path.len];
     let mut n = 0us;
     let mut i = 0us;
@@ -158,7 +171,7 @@ pub fn percentDecode(path: [c8])-> ([c8])? {
             out[n] = cast!c8(cast!u8(hi * 16u32 + lo));
             i += 3us;
         } else {
-            out[n] = path[i];
+            out[n] = if plusIsSpace && path[i] == '+' { ' ' } else { path[i] };
             i += 1us;
         }
         n += 1us;

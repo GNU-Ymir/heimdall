@@ -280,14 +280,14 @@ __test controlCharacters { // a control character in the request line or a heade
     }
 }
 
-__test percentDecoding { // the path is decoded, the query is kept as it was sent
+__test percentDecoding { // a `+` of the path is kept, it only stands for a space in the parameters
     {
         let rqt = parse("GET /a%20b/%C3%A9 HTTP/1.1\r\n\r\n");
         assert(rqt.url == Path("/a b/" ~ [cast!c8(cast!u8(195u32)), cast!c8(cast!u8(169u32))]), "a");
         assert(rqt.target == "/a b/" ~ [cast!c8(cast!u8(195u32)), cast!c8(cast!u8(169u32))], "b");
 
-        let query = parse("GET /s?q=a%20b HTTP/1.1\r\n\r\n");
-        assert(get(query.parameters, "q") == "a%20b", "c");
+        let plus = parse("GET /a+b HTTP/1.1\r\n\r\n");
+        assert(plus.target == "/a+b", "c");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
@@ -295,6 +295,31 @@ __test percentDecoding { // the path is decoded, the query is kept as it was sen
     assert(refusal("GET /%zz HTTP/1.1\r\n\r\n") == 400u32, "d");
     assert(refusal("GET /a% HTTP/1.1\r\n\r\n") == 400u32, "e");
     assert(refusal("GET /a%2 HTTP/1.1\r\n\r\n") == 400u32, "f");
+}
+
+__test parameterDecoding { // the names and the values are decoded once split on `&` and `=`
+    {
+        let rqt = parse("GET /s?q=a%20b+c&first+name=x&k%3D=%26%3d&plus=1%2B1&utf=%C3%A9&twice=%2541&line=a%0Ab HTTP/1.1\r\n\r\n");
+        assert(rqt.parameters.len == 7us, "a");
+        assert(get(rqt.parameters, "q") == "a b c", "b");
+        assert(get(rqt.parameters, "first name") == "x", "c");
+        assert(get(rqt.parameters, "k=") == "&=", "d");
+        assert(get(rqt.parameters, "plus") == "1+1", "e");
+        assert(get(rqt.parameters, "utf") == [cast!c8(cast!u8(195u32)), cast!c8(cast!u8(169u32))], "f");
+        assert(get(rqt.parameters, "twice") == "%41", "g");
+        assert(get(rqt.parameters, "line") == "a\nb", "h");
+
+        let unnamed = parse("GET /s?=x&a=1 HTTP/1.1\r\n\r\n");
+        assert(unnamed.parameters.len == 1us, "i");
+        assert(get(unnamed.parameters, "a") == "1", "j");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+
+    assert(refusal("GET /s?q=%zz HTTP/1.1\r\n\r\n") == 400u32, "k");
+    assert(refusal("GET /s?q=% HTTP/1.1\r\n\r\n") == 400u32, "l");
+    assert(refusal("GET /s?q=%2&a=1 HTTP/1.1\r\n\r\n") == 400u32, "m");
+    assert(refusal("GET /s?%4=1 HTTP/1.1\r\n\r\n") == 400u32, "n");
 }
 
 __test dotSegments { // `.` and `..` segments are refused, encoded or not, and so are names only containing dots
