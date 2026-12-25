@@ -85,11 +85,11 @@ pub record HttpResponse {
     }
 
     /**
-     * Send the response through the socket, awaiting the reactor whenever its send buffer is full
+     * Send the response through the connection, awaiting the reactor whenever its send buffer is full
      * @returns: the TcpError of a closed or failing socket
      * */
-    pub async send(self, dmut sock: &TcpStream)-> void? {
-        await sock:.sendRaw(self.encode())
+    pub async send(self, dmut conn: &connection::Connection)-> void? {
+        await conn:.write(self.encode())
     }
 
     /**

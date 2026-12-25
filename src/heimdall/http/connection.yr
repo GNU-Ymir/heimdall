@@ -1,0 +1,166 @@
+/**
+ * Module containing the implementation of the connection of a client: its socket, read and written
+ * as is, or through the TLS session of the server
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in connection;
+
+use std::{net::tcp, concurrency};
+use etc::c::socket;
+use etc::runtime::errno;
+
+// the most bytes a read takes at once
+def READ_CHUNK = 4096us;
+
+// the buffer the plain reads of the calling thread receive into, before their bytes are copied out
+@thread
+lazy __READ_BUFFER__ : [c8] = core::types::array::allocArray!{c8} (READ_CHUNK);
+
+/**
+ * The connection of a client, its socket being plain, or secured by a TLS session when built with a context
+ * */
+pub class Connection {
+
+    // The socket of the client
+    let dmut _sock: &TcpStream;
+
+    // The TLS session of the socket, none for a plain connection
+    let dmut _tls: (&tls::TlsSession)? = none;
+
+    /**
+     * @params:
+     *    - sock: the socket of the client
+     * */
+    pub self (dmut sock: &TcpStream)
+        with _sock = alias sock
+    {}
+
+    /**
+     * @params:
+     *    - sock: the socket of the client, made non blocking
+     *    - context: the TLS context securing the connection
+     * @throws: TcpError if the socket cannot be made non blocking, heimdall::tls::TlsError if the session cannot be created on it
+     * */
+    pub self (dmut sock: &TcpStream, context: &heimdall::tls::TlsContext)
+        with _sock = alias sock
+        throws TcpError, heimdall::tls::TlsError
+    {
+        self._sock:.setNonBlocking(true);
+        let dmut session = copy heimdall::tls::TlsSession(context, self._sock.getHandle());
+        self._tls = (alias session)?;
+    }
+
+    /**
+     * Complete the TLS handshake of the client, nothing for a plain connection
+     * @returns: the error of a handshake that fails
+     * */
+    pub async handshake(mut self)-> void? {
+        if let Ok(dmut t) = alias self._tls {
+            return await t.handshake();
+        }
+
+        {}?
+    }
+
+    /**
+     * Read what the client sent, at most `READ_CHUNK` bytes, awaiting the reactor while nothing has arrived
+     * @returns: a copy of the bytes read, empty once the connection is closed or the read failed
+     * */
+    pub async read(mut self)-> [c8] {
+        if let Ok(t) = self._tls {
+            if let Ok(chunk) = await t.read(READ_CHUNK) {
+                return chunk;
+            }
+
+            return [];
+        }
+
+        await self:.readPlain()
+    }
+
+    /**
+     * Fill `buf` with the bytes sent by the client, awaiting the reactor while they have not all arrived
+     * @returns: the error of a connection closed or failing before the last of them
+     * */
+    pub async readBytes(mut self, dmut buf: [c8])-> void? {
+        if let Ok(t) = self._tls {
+            let mut filled = 0us;
+            while filled < buf.len {
+                let chunk = await t.read(buf.len - filled);
+                if let Ok(part) = chunk {
+                    if part.len == 0us {
+                        return heimdall::tls::TlsError::refusal!{void} (heimdall::tls::TlsError::last("the connection was closed"));
+                    }
+
+                    let mut i = 0us;
+                    while i < part.len {
+                        buf[filled + i] = part[i];
+                        i += 1us;
+                    }
+
+                    filled += part.len;
+                } else {
+                    return heimdall::tls::TlsError::refusal!{void} (heimdall::tls::TlsError::last("the connection failed"));
+                }
+            }
+
+            return {}?;
+        }
+
+        await self._sock:.receiveRaw(alias buf)
+    }
+
+    /**
+     * Send `bytes` to the client, awaiting the reactor whenever the socket cannot take them
+     * @returns: the error of a closed or failing connection
+     * */
+    pub async write(mut self, bytes: [c8])-> void? {
+        if let Ok(t) = self._tls {
+            return await t.write(bytes);
+        }
+
+        await self._sock:.sendRaw(bytes)
+    }
+
+    /**
+     * Close the TLS session, if any, then the socket
+     * */
+    pub fn dispose(mut self) {
+        if let Ok(dmut t) = alias self._tls {
+            t:.dispose();
+        }
+
+        self._sock:.dispose();
+    }
+
+    /**
+     * Read what the socket received, at most `READ_CHUNK` bytes, awaiting the reactor while it has nothing
+     * @returns: a copy of the bytes read, empty once the connection is closed or the read failed
+     * @info: `TcpStream` only reads a given number of bytes, the read goes through the socket itself, into the
+     *        buffer of the thread, which no other task uses between the read and the copy
+     * */
+    async readPlain(mut self)-> [c8] {
+        let mut got = -1;
+        let mut fd = self._sock.getHandle();
+        while got < 0 && fd > 0 {
+            errno(ErrnoValue::NONE);
+            got = socket::recv(fd, cast!{*void} (__READ_BUFFER__.ptr), cast!u32(__READ_BUFFER__.len), cast!i32(SocketFlag::MSG_DONTWAIT));
+            if got > 0 { return copy __READ_BUFFER__[0us .. cast!usize(got)]; }
+            if got < 0 {
+                let err = errno();
+                if err == ErrnoValue::EAGAIN {
+                    await readable(fd);
+                    fd = self._sock.getHandle();
+                } else if err != ErrnoValue::EINTR {
+                    got = 0;
+                }
+            }
+        }
+
+        // a read of the stream itself finds the end too, and marks it closed for the response
+        let _ = await self._sock:.receive!{c8} ();
+        []
+    }
+}
