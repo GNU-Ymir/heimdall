@@ -37,7 +37,7 @@ pub fn methodOf(name: [c8])-> header::HttpRequestKind {
 /**
  * @returns: `line` without the spaces it starts and ends with, a slice of it
  * */
-pub fn trim(line: [c8])-> [c8] {
+pub fn trim(line: [c8])-> [c8] ensures r => r.len <= line.len {
     let mut fst = 0us;
     while fst < line.len && isWhite(line[fst]) { fst += 1us; }
 
@@ -64,7 +64,7 @@ pub fn headEnd(data: [c8])-> (usize)? {
 /**
  * @returns: the lines of `head`, slices of it without their line breaks
  * */
-pub fn splitLines(head: [c8])-> [[c8]] {
+pub fn splitLines(head: [c8])-> [[c8]] ensures r => r.len >= 1us {
     let mut nb = 1us;
     for i in 1us .. head.len {
         if head[i - 1us] == '\r' && head[i] == '\n' { nb += 1us; }
