@@ -1,6 +1,6 @@
 license = "GPL-v3"
 authors = ["Emile Cadorel <ecadorel@gmail.com>"]
-libraries = []
+libraries = ["ssl", "crypto"]
 type = "library"
 description = "HTTP server and actor system of Ymir"
 version = "0.3.2"

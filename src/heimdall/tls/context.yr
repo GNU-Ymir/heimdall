@@ -1,0 +1,74 @@
+/**
+ * Module containing the implementation of the TLS context of a server
+ * @authors: Emile Cadorel
+ * @license: GPLv3
+ */
+
+in context;
+
+use std::conv;
+
+/**
+ * The TLS context of a server: its certificate and private key, shared by the sessions of its connections
+ * */
+pub class TlsContext {
+
+    // The SSL_CTX of the server, null once it is freed
+    let _ctx: *void = null;
+
+    /**
+     * Load the certificate chain at `certFile` and its private key at `keyFile`, both in PEM format
+     * @params:
+     *    - certFile: the path of the certificate, its chain following it
+     *    - keyFile: the path of the private key of the certificate
+     * @throws: TlsError if a file cannot be loaded, or the key does not match the certificate
+     * @example:
+     * ```
+     * use std::io;
+     *
+     * use heimdall::tls;
+     *
+     * {
+     *    let _ = copy tls::TlsContext("server.crt", "server.key");
+     * } catch {
+     *    err: &tls::TlsError => eprintln(err);
+     * }
+     * ```
+     * */
+    pub self (certFile: [c8], keyFile: [c8])
+        with _ctx = ssl::SSL_CTX_new(ssl::TLS_server_method())
+        throws TlsError
+    {
+        if self._ctx == null {
+            throw errors::TlsError::last("cannot create the TLS context");
+        }
+
+        let cert = certFile.toStringZ();
+        let key = keyFile.toStringZ();
+        ssl::SSL_CTX_ctrl(self._ctx, ssl::SSL_CTRL_SET_MIN_PROTO_VERSION, cast!i64(ssl::TLS1_2_VERSION), null);
+
+        if ssl::SSL_CTX_use_certificate_chain_file(self._ctx, cert) != 1 {
+            throw errors::TlsError::last("cannot load the certificate " ~ certFile);
+        }
+
+        if ssl::SSL_CTX_use_PrivateKey_file(self._ctx, key, ssl::SSL_FILETYPE_PEM) != 1 {
+            throw errors::TlsError::last("cannot load the private key " ~ keyFile);
+        }
+
+        if ssl::SSL_CTX_check_private_key(self._ctx) != 1 {
+            throw errors::TlsError::last("the private key " ~ keyFile ~ " does not match the certificate " ~ certFile);
+        }
+    }
+
+    __dtor(mut self) {
+        ssl::SSL_CTX_free(self._ctx);
+    }
+
+    /**
+     * @returns: the SSL_CTX of the context
+     * @warning: for low level management only
+     * */
+    pub fn handle(self)-> *void {
+        self._ctx
+    }
+}
