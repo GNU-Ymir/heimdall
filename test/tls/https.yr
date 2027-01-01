@@ -10,6 +10,7 @@ use std::time;
 use heimdall::http;
 
 use helpers;
+use loopback;
 
 extern (C) fn TLS_client_method()-> *void;
 extern (C) fn SSL_CTX_new(method: *void)-> *void;
@@ -27,6 +28,16 @@ extern (C) fn SSL_read(ssl: *void, buf: *void, num: i32)-> i32;
 fn exchangeTls(port: u16, raw: [c8])-> [c8]
     throws TcpError
 {
+    exchangeTls(port, copy [raw], || => {})
+}
+
+/**
+ * Send the parts of `raw` one by one, calling `between` after the first one, and letting the server read each of them
+ * @returns: everything the TLS server at `port` answers, read until it closes the connection
+ * */
+fn exchangeTls(port: u16, raw: [[c8]], between: dg ()-> void)-> [c8]
+    throws TcpError
+{
     let dmut response = copy StringStream();
     let dmut client = copy TcpStream::connect(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), port));
     client:.setRecvTimeout(seconds(5u64));
@@ -35,7 +46,11 @@ fn exchangeTls(port: u16, raw: [c8])-> [c8]
     let ssl = SSL_new(ctx);
     SSL_set_fd(ssl, client.getHandle());
     if SSL_connect(ssl) == 1 {
-        SSL_write(ssl, cast!{*void} (raw.ptr), cast!i32(raw.len));
+        for i, part in raw {
+            if i != 0us { sleep(millis(100u64)); }
+            SSL_write(ssl, cast!{*void} (part.ptr), cast!i32(part.len));
+            if i == 0us { between(); }
+        }
 
         let buf = copy ['\u{0}' ; 4096us];
         loop {
@@ -116,6 +131,27 @@ __test readsALargeBodyOverTls { // the time to read a body is proportional to it
 
         assert(contains(response, "\r\n\r\n32000000"), "a");
         assert(elapsed < seconds(5u64), "b");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test aFailedHandshakeLeavesTheOtherConnections { // the connections of a worker share its OpenSSL error queue
+    {
+        let dmut server = copy HttpServer(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16), nbThreads-> 1u32);
+        server:.setTls("test/resources/tls/server.crt", "test/resources/tls/server.key");
+        server:.route(Path("/echo"), &onEcho, method-> HttpRequestKind::POST);
+        server:.start();
+
+        let port = server.port;
+        let response = exchangeTls(port, copy ["POST /echo HTTP/1.1\r\nContent-Length: 6\r\n\r\nab", "cd", "ef"], copy || => {
+            exchange(port, "GET / HTTP/1.1\r\n\r\n"); // not a TLS client
+        });
+        server:.kill();
+        server:.join();
+
+        assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "a");
+        assert(contains(response, "\r\n\r\nabcdef"), "b");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }

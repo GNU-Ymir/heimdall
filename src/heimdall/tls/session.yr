@@ -14,6 +14,7 @@ def RECORD_LIMIT = 16384us;
 /**
  * The TLS session of a connection socket, its handshake and its reads and writes awaiting the reactor
  * @warning: the socket must be non blocking, and it is left open by the session
+ * @info: `SSL_get_error` reads the OpenSSL error queue of the thread, shared by the sessions it serves, hence cleared before every call
  * */
 pub class TlsSession {
 
@@ -58,12 +59,14 @@ pub class TlsSession {
      * @returns: the TlsError of a handshake that fails
      * */
     pub async handshake(self)-> void? {
+        ssl::ERR_clear_error();
         let mut ret = ssl::SSL_accept(self._ssl);
         while ret != 1 {
             if !await self.wait(ret) {
                 return errors::TlsError::refusal!{void} (errors::TlsError::last("the TLS handshake failed"));
             }
 
+            ssl::ERR_clear_error();
             ret = ssl::SSL_accept(self._ssl);
         }
 
@@ -78,6 +81,7 @@ pub class TlsSession {
     pub async read(self, limit: usize)-> [c8]? {
         let size = if limit < RECORD_LIMIT { limit } else { RECORD_LIMIT };
         let buf = copy ['\u{0}' ; size];
+        ssl::ERR_clear_error();
         let mut got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(size));
         while got <= 0 {
             let code = ssl::SSL_get_error(self._ssl, got);
@@ -89,6 +93,7 @@ pub class TlsSession {
                 return errors::TlsError::refusal!{[c8]} (errors::TlsError::last("the TLS read failed"));
             }
 
+            ssl::ERR_clear_error();
             got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(size));
         }
 
@@ -103,6 +108,7 @@ pub class TlsSession {
         let mut sent = 0us;
         while sent < bytes.len {
             let rest = bytes[sent .. $];
+            ssl::ERR_clear_error();
             let ret = ssl::SSL_write(self._ssl, cast!{*void} (rest.ptr), cast!i32(rest.len));
             if ret > 0 {
                 sent += cast!usize(ret);
