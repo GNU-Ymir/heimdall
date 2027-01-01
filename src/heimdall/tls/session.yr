@@ -8,6 +8,9 @@ in session;
 
 use std::concurrency;
 
+// the most bytes a TLS record holds, a read never taking more than one record
+def RECORD_LIMIT = 16384us;
+
 /**
  * The TLS session of a connection socket, its handshake and its reads and writes awaiting the reactor
  * @warning: the socket must be non blocking, and it is left open by the session
@@ -73,8 +76,9 @@ pub class TlsSession {
      * @returns: the TlsError of a read that fails
      * */
     pub async read(self, limit: usize)-> [c8]? {
-        let buf = copy ['\u{0}' ; limit];
-        let mut got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(limit));
+        let size = if limit < RECORD_LIMIT { limit } else { RECORD_LIMIT };
+        let buf = copy ['\u{0}' ; size];
+        let mut got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(size));
         while got <= 0 {
             let code = ssl::SSL_get_error(self._ssl, got);
             if code == ssl::SSL_ERROR_ZERO_RETURN || (code == ssl::SSL_ERROR_SYSCALL && got == 0) {
@@ -85,7 +89,7 @@ pub class TlsSession {
                 return errors::TlsError::refusal!{[c8]} (errors::TlsError::last("the TLS read failed"));
             }
 
-            got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(limit));
+            got = ssl::SSL_read(self._ssl, cast!{*void} (buf.ptr), cast!i32(size));
         }
 
         (copy buf[0us .. cast!usize(got)])?

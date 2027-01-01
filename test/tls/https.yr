@@ -59,6 +59,10 @@ fn onEcho(rqt: HttpRequest)-> HttpResponse {
     HttpResponse(HttpResponseCode::OK, body-> rqt.body)
 }
 
+fn onLength(rqt: HttpRequest)-> HttpResponse {
+    HttpResponse(HttpResponseCode::OK, body-> std::conv::to!{[c8]} (rqt.body.len))
+}
+
 __test answersOverTls {
     {
         let dmut server = copy HttpServer(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16), nbThreads-> 2u32);
@@ -91,6 +95,27 @@ __test readsTheBodyOverTls {
 
         assert(response.startsWith("HTTP/1.1 200 OK\r\n"), "a");
         assert(contains(response, "\r\n\r\nheimdall's body"), "b");
+    } catch {
+        err => { println(err); assert(false, "threw"); }
+    }
+}
+
+__test readsALargeBodyOverTls { // the time to read a body is proportional to its length
+    {
+        let dmut server = copy HttpServer(SockAddr(copy Ipv4Addr([127u8, 0u8, 0u8, 1u8]), 0u16), nbThreads-> 2u32);
+        server:.setTls("test/resources/tls/server.crt", "test/resources/tls/server.key");
+        server:.route(Path("/length"), &onLength, method-> HttpRequestKind::POST);
+        server:.start();
+
+        let body = copy ['a' ; 32000000us];
+        let start = Instant::now();
+        let response = exchangeTls(server.port, "POST /length HTTP/1.1\r\nContent-Length: 32000000\r\n\r\n" ~ body);
+        let elapsed = Instant::now() - start;
+        server:.kill();
+        server:.join();
+
+        assert(contains(response, "\r\n\r\n32000000"), "a");
+        assert(elapsed < seconds(5u64), "b");
     } catch {
         err => { println(err); assert(false, "threw"); }
     }
